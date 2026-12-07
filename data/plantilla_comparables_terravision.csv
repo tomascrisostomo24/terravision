@@ -1,0 +1,6 @@
+address,close_date,list_price,sold_price,sqft,price_per_sqft,dom,beds,baths,year_built,msi
+"10412 Lakeshore Dr, Lancaster, SC 29720",2026-10-15,629000,625000,2980,209.73,24,4,3.5,2025,2.2
+"10218 Harbor View Ln, Lancaster, SC 29720",2026-10-28,645000,635000,3050,208.2,31,4,3.5,2026,2.2
+"9814 Catawba Ridge Rd, Lancaster, SC 29720",2026-11-05,615000,612000,2920,209.59,19,4,3.0,2025,2.2
+"10505 Pinecrest Pointe, Lancaster, SC 29720",2026-11-18,640000,630000,3040,207.24,36,4,3.5,2026,2.2
+"10190 Willow Creek Ct, Lancaster, SC 29720",2026-11-26,625000,621000,3000,207.0,28,4,3.5,2025,2.2

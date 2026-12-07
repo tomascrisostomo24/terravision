@@ -1,0 +1,39 @@
+# Credenciales y secretos locales (NUNCA subir a GitHub)
+.env
+.env.*
+.streamlit/secrets.toml
+
+# Python cache y entornos virtuales
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.venv-1/
+venv/
+
+# Bases de datos locales y archivos temporales
+*.db
+*.sqlite
+*.sqlite3
+*.log
+*.tmp
+*.bak
+.temp_chrome_profile/
+data/rentcast_usage.json
+
+# Carpetas y archivos ajenos al proyecto en ~/.antigravity
+.agents/
+.kiro/
+brain/
+extensions/
+planning/
+src/
+TerraVision/
+argv.json
+activar_whatsapp_axon.py
+CONSTRUCTOR_SKILLS.md
+index.html
+INSTRUCTIONS.md
+search_db.py
+test_browser_runner.js
+test_diag.js

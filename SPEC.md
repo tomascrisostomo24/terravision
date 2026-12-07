@@ -1,0 +1,13 @@
+# SPEC.md — Terravision NC (Build-to-Sell MVP)
+- Objetivo: Dashboard local en Streamlit para evaluar lotes en Carolina del Norte bajo el modelo Construir para Vender (Build-to-Sell) con veredicto automático GO / PRECAUCIÓN / NO-GO.
+- Fuente de datos: Archivos locales en `/data` y cargador (`st.file_uploader`) para PDF de normativa UDO/ficha del predio y CSV de comparables vendidos (últimos 90 días). Sin NotebookLM ni scraping.
+- Inputs editables en barra lateral (USD y plazo):
+  - Financieros y mercado: `asking_price`, `sqft_buildable`, `hard_cost_per_sqft` ($145), `soft_costs_pct` (10%), `financing_pct` (6% base vinculado al tiempo de construcción), `closing_sales_pct` (7%), Net ROI mínimo (18%), DOM máximo (60 días).
+  - Tiempo de construcción y fases: `construction_months` (default: 7 meses) y desglose opcional de fases (Permisos/Diseño, Obra Gris, Acabados/Cierre).
+  - Gobernanza y seguimiento BIM (ISO 19650 / 4D-5D): `LOD objetivo` (default: LOD 350/400), `SPI` (Schedule Performance Index 4D, default: 1.00; alerta < 0.95, crítico < 0.90), `CPI` (Cost Performance Index 5D, default: 1.00; alerta < 0.95, crítico < 0.90), `Clash Detection resuelto %` (default: 100%) y `Seguimiento visual de obra 360 semanal` (Sí/No).
+- KPIs obligatorios:
+  1. Checklist Técnico Eliminatorio (Uso permitido UDO, Retiros, Agua/Alcantarillado o Septic, Zona FEMA, Servidumbres). Si falla alguno -> NO-GO automático.
+  2. Mercadeo y Liquidez (desde CSV): DOM promedio, Meses de Inventario (MSI), Sale-to-List Ratio (%) y ARV Estimado (`sqft_buildable * $/sqft promedio`).
+  3. Financiero y Ciclo de Capital: Costo Total (con costo financiero ajustado automáticamente por `construction_months`), Utilidad Neta, Rentabilidad Neta (Net ROI %), Valor Residual del Suelo (precio máximo del lote para cumplir el Net ROI mínimo), Ciclo Total de Capital (`construction_months + DOM promedio / 30`) y ROI Anualizado (`Net ROI * (12 / Ciclo Total de Capital)`).
+  4. Gobernanza BIM (ISO 19650 / 4D-5D): Salud BIM integral (LOD contractual, SPI 4D, CPI 5D, Clash Detection resuelto %, seguimiento visual 360° semanal) con impacto en el semáforo (PRECAUCIÓN por alertas < 0.95 o desviaciones moderadas; PRECAUCIÓN crítica o NO-GO según severidad cuando SPI/CPI < 0.90 o < 0.85).
+- Interfaz: Semáforo superior grande (GO/PRECAUCIÓN/NO-GO), fila principal de tarjetas KPI (ARV, Net ROI & ROI Anualizado, Valor Residual vs. Asking Price, Ciclo de Capital & DOM, Salud BIM 4D/5D) y dos columnas abajo (Checklist Técnico y Panel de Gobernanza BIM/Cronograma a la izquierda; desglose financiero, Ciclo de Capital y tabla de comparables a la derecha).
