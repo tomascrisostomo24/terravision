@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,14 +33,26 @@ from db_store import (
     VERTICALES_VALIDAS,
     configure_secret_loader,
     get_backend_status,
+    infer_pais_from_text,
+    infer_vertical_from_text,
     init_db,
     list_oportunidades,
     migrate_pipeline_csv_if_needed,
+    normalize_pais,
     normalize_veredicto,
+    normalize_vertical,
     sync_sqlite_to_supabase,
     upsert_oportunidad,
 )
-from scanner_local import DEFAULT_DRIVE_DIR, sync_expedientes
+from scanner_local import (
+    DEFAULT_DRIVE_DIR,
+    _clean_lot_name,
+    _derive_pre_verdict,
+    _parse_csv_expediente,
+    _parse_json_expediente,
+    _parse_pdf_expediente,
+    sync_expedientes,
+)
 
 # ---------------------------------------------------------------------------
 # Configuración general y rutas por defecto
@@ -55,6 +68,23 @@ PIPELINE_CSV = DATA_DIR / "pipeline_lotes.csv"
 RENTCAST_MONTHLY_LIMIT = 45
 RENTCAST_AVM_URL = "https://api.rentcast.io/v1/avm/value"
 BASE_CONSTRUCTION_MONTHS = 7.0
+CLOUD_UPLOADS_DIR = DATA_DIR / "uploads"
+VERTICALES_REQUERIDAS = [
+    "Build-to-Sell",
+    "Section 8 / Fourplex",
+    "Industrial / Logística",
+    "Centros de Datos (Data Centers)",
+]
+VERTICALES_OPCIONES = list(dict.fromkeys(VERTICALES_REQUERIDAS + list(VERTICALES_VALIDAS)))
+VERTICAL_CYCLE_MONTHS = {
+    "Build-to-Sell": 7.0,
+    "Section 8 / Fourplex": 9.0,
+    "Industrial / Logística": 12.0,
+    "Centros de Datos (Data Centers)": 18.0,
+    "Build-to-Suit": 10.0,
+    "Desarrollo POT": 14.0,
+    "Rehabilitacion / Cambio de Uso EU": 10.0,
+}
 PIPELINE_COLUMNS = [
     "fecha",
     "direccion",
@@ -112,13 +142,27 @@ def get_secret(var_name: str, default: str = "") -> str:
 
 configure_secret_loader(get_secret)
 
+def is_cloud_mode() -> bool:
+    """Detecta si la app corre en Streamlit Cloud o en un entorno sin acceso a G:\\Mi unidad\\TERRAVISION."""
+    try:
+        if os.name != "nt":
+            return True
+        if os.getenv("STREAMLIT_SHARING_MODE") or os.getenv("STREAMLIT_RUNTIME_ENV") == "cloud":
+            return True
+        return not Path(DEFAULT_DRIVE_DIR).exists()
+    except Exception:
+        return True
+
+
+CLOUD_MODE = is_cloud_mode()
+
 # Inicialización híbrida (Supabase + respaldo SQLite), migración automática de pipeline_lotes.csv y SQLite -> Supabase
 init_db()
 migrate_pipeline_csv_if_needed()
 
 if not st.session_state.get("_initial_scan_done"):
     st.session_state["_initial_scan_done"] = True
-    st.session_state["_last_sync_summary"] = sync_expedientes(DEFAULT_DRIVE_DIR)
+    st.session_state["_last_sync_summary"] = sync_expedientes("" if CLOUD_MODE else DEFAULT_DRIVE_DIR)
 
 # Aplicar transferencia de lote desde Pestaña 1 ("🎯 Ranking Proactivo") ANTES de instanciar widgets
 if "_pending_audit_load" in st.session_state:
@@ -130,8 +174,9 @@ if "_pending_audit_load" in st.session_state:
         st.session_state["rentcast_address_input"] = str(_opp["nombre_lote"]).strip()
     if _opp.get("pais") in PAISES_VALIDOS:
         st.session_state["audit_pais_select"] = _opp["pais"]
-    if _opp.get("vertical") in VERTICALES_VALIDAS:
-        st.session_state["audit_vertical_select"] = _opp["vertical"]
+    _opp_vert = normalize_vertical(str(_opp.get("vertical") or ""))
+    if _opp_vert in VERTICALES_OPCIONES:
+        st.session_state["audit_vertical_select"] = _opp_vert
     _mod = str(_opp.get("modelo_financiero") or "")
     if _mod in ("Preventa / CP Loan (Asset-Light)", "Spec Build Tradicional"):
         st.session_state["financing_model_mode"] = _mod
@@ -319,6 +364,132 @@ st.markdown(
     .ceiling-detail {
         font-size: 0.88rem;
         margin-top: 0.3rem;
+    }
+    .cfo-card {
+        border-radius: 14px;
+        padding: 1.15rem 1.3rem;
+        border: 1px solid #cbd5e1;
+        box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+        height: 100%;
+    }
+    .cfo-winner-go {
+        background: linear-gradient(135deg, #ecfdf5 0%, #f0fdfa 100%);
+        border-color: #6ee7b7;
+        border-left: 7px solid #059669;
+        color: #064e3b;
+    }
+    .cfo-winner-rev {
+        background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+        border-color: #fcd34d;
+        border-left: 7px solid #d97706;
+        color: #78350f;
+    }
+    .cfo-winner-nogo {
+        background: linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%);
+        border-color: #fca5a5;
+        border-left: 7px solid #dc2626;
+        color: #7f1d1d;
+    }
+    .cfo-tradeoff {
+        background: linear-gradient(135deg, #f8fafc 0%, #eef2ff 100%);
+        border-color: #c7d2fe;
+        border-left: 7px solid #4f46e5;
+        color: #1e293b;
+    }
+    .cfo-kicker {
+        font-size: 0.74rem;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        opacity: 0.85;
+        margin-bottom: 0.2rem;
+    }
+    .cfo-name {
+        font-size: 1.25rem;
+        font-weight: 800;
+        line-height: 1.25;
+        margin-bottom: 0.25rem;
+    }
+    .cfo-score-badge {
+        display: inline-block;
+        padding: 0.22rem 0.68rem;
+        border-radius: 999px;
+        background: #0f172a;
+        color: #ffffff;
+        font-weight: 800;
+        font-size: 0.88rem;
+        margin-right: 0.45rem;
+    }
+    .cfo-meta-pill {
+        display: inline-block;
+        padding: 0.18rem 0.55rem;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.78);
+        border: 1px solid rgba(15, 23, 42, 0.12);
+        font-size: 0.78rem;
+        font-weight: 700;
+        margin-right: 0.3rem;
+        margin-top: 0.2rem;
+    }
+    .cfo-mini-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 0.5rem;
+        margin: 0.8rem 0 0.7rem 0;
+    }
+    .cfo-mini-box {
+        background: rgba(255, 255, 255, 0.82);
+        border: 1px solid rgba(15, 23, 42, 0.09);
+        border-radius: 9px;
+        padding: 0.48rem 0.6rem;
+    }
+    .cfo-mini-lbl {
+        font-size: 0.69rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        color: #64748b;
+    }
+    .cfo-mini-val {
+        font-size: 1.02rem;
+        font-weight: 800;
+        color: #0f172a;
+    }
+    .cfo-mini-sub {
+        font-size: 0.73rem;
+        color: #334155;
+    }
+    .cfo-bullets {
+        margin: 0.4rem 0 0 1.1rem;
+        padding: 0;
+        font-size: 0.87rem;
+        line-height: 1.45;
+    }
+    .cfo-bullets li {
+        margin-bottom: 0.25rem;
+    }
+    .cfo-vs-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.83rem;
+        margin: 0.65rem 0;
+        background: rgba(255, 255, 255, 0.78);
+        border-radius: 8px;
+        overflow: hidden;
+    }
+    .cfo-vs-table th, .cfo-vs-table td {
+        padding: 0.38rem 0.5rem;
+        border-bottom: 1px solid #e2e8f0;
+        text-align: left;
+    }
+    .cfo-vs-table th {
+        background: rgba(79, 70, 229, 0.08);
+        font-weight: 700;
+        color: #312e81;
+    }
+    .cfo-vs-table td.num {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+        font-weight: 600;
     }
     </style>
     """,
@@ -552,6 +723,20 @@ def _find_latest_data_file(
     return matches[0]
 
 
+def _resolve_override_path(override_path: Optional[str]) -> Optional[Path]:
+    if not override_path:
+        return None
+    if override_path.startswith("cloud_upload::"):
+        parts = override_path.split("::")
+        if len(parts) >= 2 and parts[1].strip():
+            candidate = CLOUD_UPLOADS_DIR / Path(parts[1].strip()).name
+            if candidate.exists() and candidate.is_file():
+                return candidate
+        return None
+    ov = Path(override_path)
+    return ov if (ov.exists() and ov.is_file()) else None
+
+
 def load_udo_document(uploaded_file, override_path: Optional[str] = None) -> Tuple[str, str]:
     """Devuelve (nombre_fuente, texto_extraido) desde archivo subido, expediente seleccionado o /data."""
     if uploaded_file is not None:
@@ -561,12 +746,11 @@ def load_udo_document(uploaded_file, override_path: Optional[str] = None) -> Tup
             return name, extract_pdf_text(raw_bytes)
         return name, raw_bytes.decode("utf-8", errors="replace")
 
-    if override_path:
-        ov = Path(override_path)
-        if ov.exists() and ov.is_file() and ov.suffix.lower() in (".pdf", ".txt", ".md", ".json"):
-            if ov.suffix.lower() == ".pdf":
-                return ov.name, extract_pdf_text(ov.read_bytes())
-            return ov.name, ov.read_text(encoding="utf-8", errors="replace")
+    ov = _resolve_override_path(override_path)
+    if ov is not None and ov.suffix.lower() in (".pdf", ".txt", ".md", ".json"):
+        if ov.suffix.lower() == ".pdf":
+            return ov.name, extract_pdf_text(ov.read_bytes())
+        return ov.name, ov.read_text(encoding="utf-8", errors="replace")
 
     pdf_file = _find_latest_data_file((".pdf",))
     if pdf_file is not None:
@@ -700,13 +884,12 @@ def load_comparables_csv(uploaded_file, override_path: Optional[str] = None) -> 
     if uploaded_file is not None:
         df = pd.read_csv(uploaded_file)
         return uploaded_file.name, df
-    if override_path:
-        ov = Path(override_path)
-        if ov.exists() and ov.is_file() and ov.suffix.lower() == ".csv":
-            try:
-                return ov.name, pd.read_csv(ov)
-            except Exception:
-                pass
+    ov = _resolve_override_path(override_path)
+    if ov is not None and ov.suffix.lower() == ".csv":
+        try:
+            return ov.name, pd.read_csv(ov)
+        except Exception:
+            pass
     # Prioriza el CSV de comparables más reciente en /data (excluyendo pipeline_lotes.csv)
     csv_file = _find_latest_data_file((".csv",), exclude_names=("pipeline_lotes.csv",))
     if csv_file is not None:
@@ -1716,6 +1899,676 @@ def evaluate_verdict(
 
 
 # ---------------------------------------------------------------------------
+# Ingesta directa desde navegador (Modo Nube -> Supabase)
+# ---------------------------------------------------------------------------
+def _parse_batch_lots_csv(file_path: Path, safe_name: str) -> List[Dict[str, object]]:
+    """Si el CSV subido contiene filas de lotes/oportunidades, parsea cada fila para Supabase."""
+    try:
+        df = pd.read_csv(file_path)
+    except Exception:
+        return []
+    if df.empty:
+        return []
+
+    norm_cols = {re.sub(r"[^a-z0-9]", "", str(c).lower()): c for c in df.columns}
+    name_col = next(
+        (norm_cols[k] for k in ["nombrelote", "lote", "proyecto", "direccion", "oportunidad", "title"] if k in norm_cols),
+        None,
+    )
+    fin_hits = [
+        k
+        for k in [
+            "askingprice",
+            "capitalrequerido",
+            "rentabilidadprincipal",
+            "netroi",
+            "roi",
+            "valorresidual",
+            "preciotecho",
+            "veredicto",
+            "vertical",
+        ]
+        if k in norm_cols
+    ]
+    if not name_col or not fin_hits:
+        return []
+
+    def _num(row_obj, keys: List[str], default: float = 0.0) -> float:
+        for k in keys:
+            col = norm_cols.get(k)
+            if col is not None and pd.notna(row_obj.get(col)):
+                raw = re.sub(r"[$,%\s€]", "", str(row_obj.get(col)))
+                try:
+                    return float(raw)
+                except ValueError:
+                    pass
+        return default
+
+    def _txt(row_obj, keys: List[str], default: str = "") -> str:
+        for k in keys:
+            col = norm_cols.get(k)
+            if col is not None and pd.notna(row_obj.get(col)):
+                val = str(row_obj.get(col)).strip()
+                if val:
+                    return val
+        return default
+
+    now_stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    records: List[Dict[str, object]] = []
+    for idx, row in df.iterrows():
+        nombre = str(row.get(name_col) or "").strip()
+        if not nombre:
+            continue
+        modelo = _txt(row, ["modelofinanciero", "modelo"], "Preventa / CP Loan (Asset-Light)")
+        pais_raw = _txt(row, ["pais", "country"], "")
+        pais = normalize_pais(pais_raw) if pais_raw else infer_pais_from_text(f"{nombre} {safe_name}")
+        vert_raw = _txt(row, ["vertical"], "")
+        vertical = normalize_vertical(vert_raw) if vert_raw else infer_vertical_from_text(f"{nombre} {modelo}", pais)
+        asking = _num(row, ["askingprice", "preciolote", "precio"])
+        site_work = _num(row, ["sitework"], 0.0)
+        capital_req = _num(row, ["capitalrequerido", "equity", "inversioninicial"])
+        if capital_req <= 0 and asking > 0:
+            capital_req = asking + site_work
+        rent = _num(row, ["rentabilidadprincipal", "netroi", "roi", "tir", "irr", "caprate"])
+        dom = _num(row, ["dom", "daysonmarket"])
+        val_res = _num(row, ["valorresidual", "residuallandvalue"], asking)
+        techo = _num(row, ["preciotecho", "preciotechoestres", "maxoffer"], val_res)
+        verd_raw = _txt(row, ["veredicto", "verdict"], "")
+        if verd_raw:
+            veredicto = normalize_veredicto(verd_raw)
+            notes = [f"Cargado desde navegador (CSV: {safe_name})."]
+        else:
+            veredicto, notes = _derive_pre_verdict(f"{nombre} {modelo}".lower(), rent, asking, techo, dom)
+            notes.insert(0, f"Cargado desde navegador (CSV: {safe_name}).")
+
+        records.append(
+            {
+                "fecha_ingesta": _txt(row, ["fechaingesta", "fecha"], now_stamp),
+                "nombre_lote": nombre,
+                "pais": pais,
+                "vertical": vertical,
+                "modelo_financiero": modelo,
+                "asking_price": round(asking, 2),
+                "capital_requerido": round(capital_req, 2),
+                "rentabilidad_principal": round(rent, 2),
+                "dom": round(dom, 1),
+                "valor_residual": round(val_res, 2),
+                "precio_techo": round(techo, 2),
+                "veredicto": veredicto,
+                "ruta_expediente": f"cloud_upload::{safe_name}::row_{idx + 1}",
+                "notas_agente": _txt(row, ["notasagente", "notas"], " ".join(notes)),
+            }
+        )
+    return records
+
+
+def ingest_uploaded_expedientes(
+    uploaded_files: List[object],
+    pais_override: str = "Auto-detectar",
+    vertical_override: str = "Auto-detectar",
+    nombre_override: str = "",
+    asking_override: float = 0.0,
+) -> Tuple[int, List[str], List[str]]:
+    """Procesa expedientes PDF/CSV/JSON subidos desde el navegador y los guarda directo en Supabase."""
+    saved_names: List[str] = []
+    warnings: List[str] = []
+
+    for up_file in uploaded_files:
+        orig_name = str(getattr(up_file, "name", "expediente.pdf")).strip()
+        safe_name = re.sub(r"[^A-Za-z0-9._ \-()]+", "_", Path(orig_name).name).strip() or "expediente.pdf"
+        ext = Path(safe_name).suffix.lower()
+        raw_bytes = up_file.getvalue()
+
+        tmp_ctx = None
+        try:
+            CLOUD_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+            saved_path = CLOUD_UPLOADS_DIR / safe_name
+            saved_path.write_bytes(raw_bytes)
+        except Exception:
+            tmp_ctx = tempfile.TemporaryDirectory()
+            saved_path = Path(tmp_ctx.name) / safe_name
+            saved_path.write_bytes(raw_bytes)
+
+        try:
+            records: List[Dict[str, object]] = []
+            if ext == ".pdf":
+                rec = _parse_pdf_expediente(saved_path)
+                rec["ruta_expediente"] = f"cloud_upload::{safe_name}"
+                records = [rec]
+            elif ext == ".csv":
+                batch = _parse_batch_lots_csv(saved_path, safe_name)
+                if batch:
+                    records = batch
+                else:
+                    rec = _parse_csv_expediente(saved_path)
+                    if rec is not None:
+                        rec["ruta_expediente"] = f"cloud_upload::{safe_name}"
+                        records = [rec]
+            elif ext == ".json":
+                rec = _parse_json_expediente(saved_path)
+                if rec is not None:
+                    rec["ruta_expediente"] = f"cloud_upload::{safe_name}"
+                    records = [rec]
+            else:
+                warnings.append(f"Formato no soportado: `{orig_name}` (usa PDF, CSV o JSON).")
+                continue
+
+            if not records:
+                warnings.append(f"No se pudieron extraer datos válidos de `{orig_name}`.")
+                continue
+
+            for idx, rec in enumerate(records):
+                if nombre_override.strip() and len(records) == 1 and len(uploaded_files) == 1:
+                    rec["nombre_lote"] = nombre_override.strip()
+                if pais_override != "Auto-detectar":
+                    rec["pais"] = normalize_pais(pais_override)
+                if vertical_override != "Auto-detectar":
+                    rec["vertical"] = normalize_vertical(vertical_override)
+                else:
+                    rec["vertical"] = normalize_vertical(str(rec.get("vertical") or "Build-to-Sell"))
+                if asking_override > 0 and len(records) == 1:
+                    rec["asking_price"] = round(float(asking_override), 2)
+                    if float(rec.get("capital_requerido") or 0.0) <= 0:
+                        rec["capital_requerido"] = round(float(asking_override), 2)
+                if not str(rec.get("nombre_lote") or "").strip():
+                    rec["nombre_lote"] = _clean_lot_name(saved_path)
+                note = str(rec.get("notas_agente") or "").strip()
+                if "navegador" not in note.lower():
+                    rec["notas_agente"] = (f"Subido vía Modo Nube ({safe_name}). " + note).strip()
+                if len(records) > 1 and not str(rec.get("ruta_expediente", "")).endswith(f"::row_{idx + 1}"):
+                    rec["ruta_expediente"] = f"cloud_upload::{safe_name}::row_{idx + 1}"
+
+                upsert_oportunidad(rec)
+                saved_names.append(str(rec["nombre_lote"]))
+        except Exception as exc:
+            warnings.append(f"Error procesando `{orig_name}`: {exc}")
+        finally:
+            if tmp_ctx is not None:
+                tmp_ctx.cleanup()
+
+    return len(saved_names), saved_names, warnings
+
+
+def render_cloud_upload_panel(scope: str) -> None:
+    """Formulario limpio para subir expedientes PDF/CSV/JSON directamente desde el navegador hacia Supabase."""
+    with st.container(border=True):
+        st.markdown("#### ☁️ Subir expediente PDF/CSV directo a Supabase")
+        st.caption(
+            "Carga fichas/dossiers en **PDF**, listados o comparables en **CSV**, o archivos **JSON**. "
+            "Se procesan y registran al instante en el Ranking Proactivo."
+        )
+        with st.form(f"cloud_upload_form_{scope}", clear_on_submit=True):
+            up_files = st.file_uploader(
+                "Archivo(s) de expediente (PDF / CSV / JSON)",
+                type=["pdf", "csv", "json"],
+                accept_multiple_files=True,
+                key=f"cloud_uploader_files_{scope}",
+            )
+            if scope == "sidebar":
+                up_pais = st.selectbox(
+                    "País",
+                    options=["Auto-detectar"] + PAISES_VALIDOS,
+                    index=0,
+                    format_func=lambda p: p if p == "Auto-detectar" else PAIS_DISPLAY.get(p, p),
+                    key=f"cloud_up_pais_{scope}",
+                )
+                up_vertical = st.selectbox(
+                    "Vertical",
+                    options=["Auto-detectar"] + VERTICALES_OPCIONES,
+                    index=0,
+                    format_func=lambda v: v if v == "Auto-detectar" else VERTICAL_DISPLAY.get(v, v),
+                    key=f"cloud_up_vertical_{scope}",
+                )
+                up_nombre = st.text_input(
+                    "Nombre del lote (opcional)",
+                    value="",
+                    placeholder="Vacío = extraer del archivo",
+                    key=f"cloud_up_nombre_{scope}",
+                )
+                up_asking = st.number_input(
+                    "Asking Price USD (opcional)",
+                    min_value=0.0,
+                    max_value=50_000_000.0,
+                    value=0.0,
+                    step=5_000.0,
+                    format="%.0f",
+                    key=f"cloud_up_asking_{scope}",
+                    help="0 = detectar automáticamente desde el PDF/CSV.",
+                )
+            else:
+                c1, c2 = st.columns(2)
+                with c1:
+                    up_pais = st.selectbox(
+                        "País",
+                        options=["Auto-detectar"] + PAISES_VALIDOS,
+                        index=0,
+                        format_func=lambda p: p if p == "Auto-detectar" else PAIS_DISPLAY.get(p, p),
+                        key=f"cloud_up_pais_{scope}",
+                    )
+                with c2:
+                    up_vertical = st.selectbox(
+                        "Vertical",
+                        options=["Auto-detectar"] + VERTICALES_OPCIONES,
+                        index=0,
+                        format_func=lambda v: v if v == "Auto-detectar" else VERTICAL_DISPLAY.get(v, v),
+                        key=f"cloud_up_vertical_{scope}",
+                    )
+                c3, c4 = st.columns([1.6, 1.0])
+                with c3:
+                    up_nombre = st.text_input(
+                        "Nombre del lote (opcional)",
+                        value="",
+                        placeholder="Déjalo vacío para extraerlo del archivo",
+                        key=f"cloud_up_nombre_{scope}",
+                    )
+                with c4:
+                    up_asking = st.number_input(
+                        "Asking Price USD (opcional)",
+                        min_value=0.0,
+                        max_value=50_000_000.0,
+                        value=0.0,
+                        step=5_000.0,
+                        format="%.0f",
+                        key=f"cloud_up_asking_{scope}",
+                        help="0 = detectar automáticamente desde el PDF/CSV.",
+                    )
+
+            submitted = st.form_submit_button(
+                "☁️ Procesar y guardar en Supabase",
+                type="primary",
+                width="stretch",
+            )
+            if submitted:
+                if not up_files:
+                    st.warning("Selecciona al menos un archivo PDF, CSV o JSON antes de cargar.")
+                else:
+                    n_saved, names, warns = ingest_uploaded_expedientes(
+                        uploaded_files=list(up_files),
+                        pais_override=str(up_pais),
+                        vertical_override=str(up_vertical),
+                        nombre_override=str(up_nombre),
+                        asking_override=float(up_asking),
+                    )
+                    st.session_state["_cloud_upload_feedback"] = {
+                        "count": n_saved,
+                        "names": names,
+                        "warnings": warns,
+                    }
+                    st.session_state[f"_show_cloud_upload_{scope}"] = False
+                    st.rerun()
+
+
+# ---------------------------------------------------------------------------
+# Módulo 🧠 Asesor Financiero (Score CFO: ROE 40%, ROI 30%, Velocidad 30%, GO)
+# ---------------------------------------------------------------------------
+def _estimate_cfo_roe(row: pd.Series) -> float:
+    """Estima ROE (%) priorizando ROE explícito, luego ARV/Capital en notas y finalmente apalancamiento del modelo."""
+    roi = float(row.get("rentabilidad_principal") or 0.0)
+    cap_req = float(row.get("capital_requerido") or 0.0)
+    asking = float(row.get("asking_price") or 0.0)
+    modelo = str(row.get("modelo_financiero") or "").lower()
+    notas = str(row.get("notas_agente") or "")
+
+    roe_m = re.search(r"\bROE\s*[:=]?\s*([\d]+(?:[.,]\d+)?)\s*%", notas, re.IGNORECASE)
+    if roe_m:
+        try:
+            return float(roe_m.group(1).replace(",", "."))
+        except ValueError:
+            pass
+
+    arv_m = re.search(r"\bARV\s*\$?\s*([\d,]+(?:\.\d+)?)", notas, re.IGNORECASE)
+    if arv_m and cap_req > 0 and roi > -95.0:
+        try:
+            arv_val = float(arv_m.group(1).replace(",", ""))
+            if arv_val > 0:
+                total_cost_est = arv_val / (1.0 + roi / 100.0)
+                net_profit_est = arv_val - total_cost_est
+                return float(np.clip((net_profit_est / cap_req) * 100.0, -100.0, 450.0))
+        except (ValueError, ZeroDivisionError):
+            pass
+
+    if roi <= 0.0:
+        return round(roi, 2)
+
+    if any(k in modelo for k in ["cp loan", "preventa", "asset-light"]):
+        base_mult = 4.5
+    elif "spec" in modelo or "tradicional" in modelo:
+        base_mult = 2.6
+    else:
+        base_mult = 3.0
+
+    if asking > 0 and cap_req > 0:
+        # Menor capital propio relativo al asking mejora el apalancamiento efectivo sobre equity
+        equity_adj = float(np.clip(asking / cap_req, 0.65, 1.35))
+    else:
+        equity_adj = 1.0
+
+    return round(float(np.clip(roi * base_mult * equity_adj, 0.0, 450.0)), 2)
+
+
+def compute_cfo_ranking(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Calcula el Score CFO (0-100) con pesos:
+      - ROE: 40%
+      - ROI: 30%
+      - Velocidad / Tiempo: 30%
+    Priorizando estrictamente oportunidades con veredicto GO.
+    """
+    if df.empty:
+        return df.copy()
+
+    out = df.copy()
+    out["cfo_roi"] = pd.to_numeric(out["rentabilidad_principal"], errors="coerce").fillna(0.0)
+    out["cfo_roe"] = out.apply(_estimate_cfo_roe, axis=1)
+
+    dom_vals = pd.to_numeric(out["dom"], errors="coerce").fillna(0.0)
+    positive_doms = dom_vals[dom_vals > 0]
+    fallback_dom = float(positive_doms.median()) if not positive_doms.empty else 45.0
+    out["cfo_dom_eff"] = dom_vals.where(dom_vals > 0, fallback_dom)
+    out["cfo_dom_is_est"] = dom_vals <= 0
+
+    base_months = out["vertical"].map(lambda v: float(VERTICAL_CYCLE_MONTHS.get(normalize_vertical(str(v)), 8.0)))
+    out["cfo_cycle_months"] = (base_months + (out["cfo_dom_eff"] / 30.0)).round(2)
+
+    # Sub-scores normalizados 0-100 con anclas financieras estables
+    roe_cap = max(120.0, float(out["cfo_roe"].max()))
+    roi_cap = max(30.0, float(out["cfo_roi"].max()))
+    out["cfo_roe_score"] = np.clip((out["cfo_roe"] / roe_cap) * 100.0, 0.0, 100.0)
+    out["cfo_roi_score"] = np.clip((out["cfo_roi"] / roi_cap) * 100.0, 0.0, 100.0)
+    out["cfo_speed_score"] = np.clip(100.0 * (1.0 - (out["cfo_cycle_months"] - 6.0) / 18.0), 10.0, 100.0)
+
+    raw_score = (
+        0.40 * out["cfo_roe_score"]
+        + 0.30 * out["cfo_roi_score"]
+        + 0.30 * out["cfo_speed_score"]
+    )
+
+    verdict_mult_map = {"GO": 1.00, "REVISAR": 0.78, "NO-GO": 0.45}
+    verdict_tier_map = {"GO": 0, "REVISAR": 1, "NO-GO": 2}
+    out["_verdict_mult"] = out["veredicto"].map(lambda v: verdict_mult_map.get(str(v), 0.78))
+    out["_verdict_tier"] = out["veredicto"].map(lambda v: verdict_tier_map.get(str(v), 1))
+    out["score_cfo"] = (raw_score * out["_verdict_mult"]).round(1)
+
+    out = out.sort_values(
+        by=["_verdict_tier", "score_cfo", "cfo_roe", "cfo_roi", "cfo_cycle_months"],
+        ascending=[True, False, False, False, True],
+    ).reset_index(drop=True)
+    return out
+
+
+def render_cfo_advisor(all_opps_df: pd.DataFrame) -> pd.DataFrame:
+    """Renderiza el bloque 🧠 Asesor Financiero debajo de los KPIs principales en Ranking Proactivo."""
+    st.markdown("### 🧠 Asesor Financiero (Score CFO)")
+    st.caption(
+        "Ponderación ejecutiva: **ROE 40%** • **ROI 30%** • **Velocidad/Tiempo 30%** "
+        "• **Prioridad estricta a veredicto 🟢 GO**."
+    )
+
+    if all_opps_df.empty:
+        st.info(
+            "Carga un expediente PDF/CSV o sincroniza lotes para activar el análisis comparativo del Asesor Financiero."
+        )
+        return all_opps_df
+
+    cfo_df = compute_cfo_ranking(all_opps_df)
+    badge_map = {"GO": "🟢 GO", "REVISAR": "🟡 REVISAR", "NO-GO": "🔴 NO-GO"}
+
+    top1 = cfo_df.iloc[0]
+    avg_score = float(cfo_df["score_cfo"].mean())
+    avg_roe = float(cfo_df["cfo_roe"].mean())
+    avg_roi = float(cfo_df["cfo_roi"].mean())
+    avg_cycle = float(cfo_df["cfo_cycle_months"].mean())
+
+    d_score = float(top1["score_cfo"]) - avg_score
+    d_roe = float(top1["cfo_roe"]) - avg_roe
+    d_roi = float(top1["cfo_roi"]) - avg_roi
+    d_cycle = avg_cycle - float(top1["cfo_cycle_months"])  # positivo = más rápido que el promedio
+
+    top1_verd = str(top1["veredicto"])
+    winner_cls = {
+        "GO": "cfo-winner-go",
+        "REVISAR": "cfo-winner-rev",
+        "NO-GO": "cfo-winner-nogo",
+    }.get(top1_verd, "cfo-winner-rev")
+
+    # Motivos claros frente al promedio del portafolio
+    why_bullets: List[str] = []
+    if top1_verd == "GO":
+        why_bullets.append(
+            "<strong>Prioridad GO confirmada:</strong> cumple criterios de viabilidad sin penalización por riesgo técnico o de verificación."
+        )
+    else:
+        why_bullets.append(
+            f"<strong>Líder actual sin lotes GO activos:</strong> encabeza el portafolio en estado <strong>{html.escape(top1_verd)}</strong> (se recomienda completar auditoría para llevarlo a GO)."
+        )
+
+    if len(cfo_df) > 1:
+        why_bullets.append(
+            f"<strong>ROE estimado (40%):</strong> {float(top1['cfo_roe']):.1f}% vs. promedio de {avg_roe:.1f}% "
+            f"(<strong>{d_roe:+.1f} pp</strong> de eficiencia sobre capital propio)."
+        )
+        why_bullets.append(
+            f"<strong>Net ROI (30%):</strong> {float(top1['cfo_roi']):.1f}% vs. promedio de {avg_roi:.1f}% "
+            f"(<strong>{d_roi:+.1f} pp</strong> de margen neto)."
+        )
+        speed_txt = (
+            f"<strong>{abs(d_cycle):.1f} meses más rápido</strong> que el promedio ({avg_cycle:.1f}m)"
+            if d_cycle >= 0.05
+            else (
+                f"<strong>{abs(d_cycle):.1f} meses más lento</strong> que el promedio ({avg_cycle:.1f}m), compensado por su rentabilidad"
+                if d_cycle <= -0.05
+                else f"en línea con el promedio del portafolio ({avg_cycle:.1f}m)"
+            )
+        )
+        dom1_txt = (
+            f"~{float(top1['cfo_dom_eff']):.0f} d (est.)"
+            if bool(top1["cfo_dom_is_est"])
+            else f"{float(top1['cfo_dom_eff']):.0f} d"
+        )
+        why_bullets.append(
+            f"<strong>Velocidad de capital (30%):</strong> ciclo estimado de {float(top1['cfo_cycle_months']):.1f} meses "
+            f"(DOM {dom1_txt}), {speed_txt}."
+        )
+    else:
+        why_bullets.append(
+            f"<strong>Desglose de Score:</strong> ROE {float(top1['cfo_roe']):.1f}% ({float(top1['cfo_roe_score']):.0f}/100) • "
+            f"ROI {float(top1['cfo_roi']):.1f}% ({float(top1['cfo_roi_score']):.0f}/100) • "
+            f"Ciclo {float(top1['cfo_cycle_months']):.1f}m ({float(top1['cfo_speed_score']):.0f}/100)."
+        )
+
+    why_html = "".join(f"<li>{b}</li>" for b in why_bullets)
+    dom1_short = (
+        f"~{float(top1['cfo_dom_eff']):.0f}d"
+        if bool(top1["cfo_dom_is_est"])
+        else f"{float(top1['cfo_dom_eff']):.0f}d"
+    )
+
+    col_w, col_t = st.columns([1.3, 1.0], gap="medium")
+    with col_w:
+        st.markdown(
+            f"""
+            <div class="cfo-card {winner_cls}">
+                <div class="cfo-kicker">🏆 Oportunidad #1 Recomendada por el CFO</div>
+                <div class="cfo-name">{html.escape(str(top1['nombre_lote']))}</div>
+                <div>
+                    <span class="cfo-score-badge">Score CFO: {float(top1['score_cfo']):.1f} / 100</span>
+                    <span class="cfo-meta-pill">{badge_map.get(top1_verd, top1_verd)}</span>
+                    <span class="cfo-meta-pill">{html.escape(PAIS_DISPLAY.get(str(top1['pais']), str(top1['pais'])))}</span>
+                    <span class="cfo-meta-pill">{html.escape(VERTICAL_DISPLAY.get(str(top1['vertical']), str(top1['vertical'])))}</span>
+                </div>
+                <div class="cfo-mini-grid">
+                    <div class="cfo-mini-box">
+                        <div class="cfo-mini-lbl">ROE Est. (40%)</div>
+                        <div class="cfo-mini-val">{float(top1['cfo_roe']):.1f}%</div>
+                        <div class="cfo-mini-sub">{d_roe:+.1f} pp vs prom</div>
+                    </div>
+                    <div class="cfo-mini-box">
+                        <div class="cfo-mini-lbl">Net ROI (30%)</div>
+                        <div class="cfo-mini-val">{float(top1['cfo_roi']):.1f}%</div>
+                        <div class="cfo-mini-sub">{d_roi:+.1f} pp vs prom</div>
+                    </div>
+                    <div class="cfo-mini-box">
+                        <div class="cfo-mini-lbl">Ciclo / DOM (30%)</div>
+                        <div class="cfo-mini-val">{float(top1['cfo_cycle_months']):.1f} m</div>
+                        <div class="cfo-mini-sub">DOM {dom1_short} • prom {avg_cycle:.1f}m</div>
+                    </div>
+                    <div class="cfo-mini-box">
+                        <div class="cfo-mini-lbl">Capital Req.</div>
+                        <div class="cfo-mini-val">${float(top1['capital_requerido']):,.0f}</div>
+                        <div class="cfo-mini-sub">Score {d_score:+.1f} vs prom</div>
+                    </div>
+                </div>
+                <div style="font-size:0.84rem;font-weight:800;margin-top:0.2rem;">¿Por qué lidera frente al promedio del portafolio ({avg_score:.1f} pts)?</div>
+                <ul class="cfo-bullets">{why_html}</ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    with col_t:
+        if len(cfo_df) >= 2:
+            top2 = cfo_df.iloc[1]
+            top2_verd = str(top2["veredicto"])
+            gap_score = float(top1["score_cfo"]) - float(top2["score_cfo"])
+            gap_roe = float(top1["cfo_roe"]) - float(top2["cfo_roe"])
+            gap_roi = float(top1["cfo_roi"]) - float(top2["cfo_roi"])
+            gap_cycle = float(top2["cfo_cycle_months"]) - float(top1["cfo_cycle_months"])  # >0 => #1 más rápido
+            gap_cap = float(top1["capital_requerido"]) - float(top2["capital_requerido"])  # >0 => #1 pide más capital
+
+            gains: List[str] = []
+            sacrifices: List[str] = []
+
+            if top1_verd == "GO" and top2_verd != "GO":
+                gains.append(f"certeza operativa con veredicto <strong>GO</strong> (vs. {html.escape(top2_verd)} en #2)")
+            if gap_roe >= 0.5:
+                gains.append(f"<strong>+{gap_roe:.1f} pp</strong> de ROE estimado")
+            elif gap_roe <= -0.5:
+                sacrifices.append(f"#2 ofrece <strong>+{abs(gap_roe):.1f} pp</strong> más de ROE")
+
+            if gap_roi >= 0.3:
+                gains.append(f"<strong>+{gap_roi:.1f} pp</strong> de Net ROI")
+            elif gap_roi <= -0.3:
+                sacrifices.append(f"#2 proyecta <strong>+{abs(gap_roi):.1f} pp</strong> más de Net ROI")
+
+            if gap_cycle >= 0.2:
+                gains.append(f"rotación <strong>{gap_cycle:.1f} meses más rápida</strong>")
+            elif gap_cycle <= -0.2:
+                sacrifices.append(f"#2 rota <strong>{abs(gap_cycle):.1f} meses más rápido</strong>")
+
+            if gap_cap > 1000:
+                sacrifices.append(f"#2 requiere <strong>${gap_cap:,.0f} menos</strong> de capital inicial")
+            elif gap_cap < -1000:
+                gains.append(f"<strong>${abs(gap_cap):,.0f} menos</strong> de capital inicial requerido")
+
+            gains_txt = (
+                "Con <strong>#1 ganas</strong> " + ", ".join(gains) + "."
+                if gains
+                else "<strong>#1</strong> mantiene una ventaja equilibrada en el puntaje ponderado CFO."
+            )
+            tradeoff_txt = (
+                "<strong>Trade-off vs. #2:</strong> " + "; ".join(sacrifices) + "."
+                if sacrifices
+                else "<strong>Dominancia completa:</strong> #1 supera o iguala a #2 en rentabilidad, velocidad y exigencia de capital sin concesiones relevantes."
+            )
+
+            st.markdown(
+                f"""
+                <div class="cfo-card cfo-tradeoff">
+                    <div class="cfo-kicker">⚖️ Trade-off Estratégico: #1 vs. Oportunidad #2</div>
+                    <div class="cfo-name" style="font-size:1.08rem;">#2: {html.escape(str(top2['nombre_lote']))}</div>
+                    <div>
+                        <span class="cfo-score-badge" style="background:#4338ca;">Score CFO: {float(top2['score_cfo']):.1f}</span>
+                        <span class="cfo-meta-pill">Brecha #1: {gap_score:+.1f} pts</span>
+                        <span class="cfo-meta-pill">{badge_map.get(top2_verd, top2_verd)}</span>
+                    </div>
+                    <table class="cfo-vs-table">
+                        <thead>
+                            <tr><th>Dimensión</th><th style="text-align:right;">#1 Ganador</th><th style="text-align:right;">#2 Alternativa</th></tr>
+                        </thead>
+                        <tbody>
+                            <tr><td>ROE est. (40%)</td><td class="num">{float(top1['cfo_roe']):.1f}%</td><td class="num">{float(top2['cfo_roe']):.1f}%</td></tr>
+                            <tr><td>Net ROI (30%)</td><td class="num">{float(top1['cfo_roi']):.1f}%</td><td class="num">{float(top2['cfo_roi']):.1f}%</td></tr>
+                            <tr><td>Ciclo est. (30%)</td><td class="num">{float(top1['cfo_cycle_months']):.1f} m</td><td class="num">{float(top2['cfo_cycle_months']):.1f} m</td></tr>
+                            <tr><td>Capital Req.</td><td class="num">${float(top1['capital_requerido']):,.0f}</td><td class="num">${float(top2['capital_requerido']):,.0f}</td></tr>
+                        </tbody>
+                    </table>
+                    <div style="font-size:0.86rem;line-height:1.45;margin-top:0.35rem;">
+                        <div>✅ {gains_txt}</div>
+                        <div style="margin-top:0.3rem;">🔀 {tradeoff_txt}</div>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(
+                """
+                <div class="cfo-card cfo-tradeoff">
+                    <div class="cfo-kicker">⚖️ Trade-off Estratégico: #1 vs. #2</div>
+                    <div class="cfo-name" style="font-size:1.08rem;">Pendiente de segunda oportunidad</div>
+                    <div style="font-size:0.88rem;line-height:1.5;margin-top:0.5rem;">
+                        Actualmente existe <strong>1 oportunidad</strong> registrada en el portafolio.
+                        Sube un segundo expediente PDF/CSV o audita otro lote para activar la comparación directa
+                        de <strong>trade-off (ROE, ROI, velocidad y capital)</strong> frente a la Oportunidad #2.
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    cfo_act1, cfo_act2 = st.columns([1.3, 2.7])
+    with cfo_act1:
+        if st.button("🔬 Auditar Oportunidad #1", width="stretch", key="cfo_audit_top1_btn"):
+            st.session_state["_pending_audit_load"] = top1.to_dict()
+            st.rerun()
+    with cfo_act2:
+        with st.expander("📊 Ver tabla de Score CFO del portafolio", expanded=False):
+            cfo_view = cfo_df[
+                [
+                    "score_cfo",
+                    "veredicto",
+                    "nombre_lote",
+                    "pais",
+                    "vertical",
+                    "cfo_roe",
+                    "cfo_roi",
+                    "cfo_cycle_months",
+                    "capital_requerido",
+                ]
+            ].copy()
+            cfo_view["pais"] = cfo_view["pais"].map(lambda p: PAIS_DISPLAY.get(str(p), str(p)))
+            cfo_view["vertical"] = cfo_view["vertical"].map(lambda v: VERTICAL_DISPLAY.get(str(v), str(v)))
+            cfo_view = cfo_view.rename(
+                columns={
+                    "score_cfo": "Score CFO",
+                    "veredicto": "Veredicto",
+                    "nombre_lote": "Oportunidad",
+                    "pais": "País",
+                    "vertical": "Vertical",
+                    "cfo_roe": "ROE Est. (%)",
+                    "cfo_roi": "Net ROI (%)",
+                    "cfo_cycle_months": "Ciclo (m)",
+                    "capital_requerido": "Capital Req. ($)",
+                }
+            )
+            st.dataframe(
+                cfo_view.style.format(
+                    {
+                        "Score CFO": "{:.1f}",
+                        "ROE Est. (%)": "{:.1f}%",
+                        "Net ROI (%)": "{:.1f}%",
+                        "Ciclo (m)": "{:.1f}",
+                        "Capital Req. ($)": "${:,.0f}",
+                    }
+                ),
+                width="stretch",
+                hide_index=True,
+            )
+
+    return cfo_df
+
+
+# ---------------------------------------------------------------------------
 # Pestaña 1: Ranking Proactivo Multi-País & Multi-Vertical (SQLite / Supabase-ready)
 # ---------------------------------------------------------------------------
 def render_ranking_tab(drive_folder_path: str) -> None:
@@ -1724,11 +2577,21 @@ def render_ranking_tab(drive_folder_path: str) -> None:
     if "_audit_loaded_banner" in st.session_state:
         st.success(st.session_state.pop("_audit_loaded_banner"))
 
+    if "_cloud_upload_feedback" in st.session_state:
+        fb = st.session_state.pop("_cloud_upload_feedback")
+        if int(fb.get("count", 0)) > 0:
+            preview = ", ".join(fb.get("names", [])[:4])
+            extra = f" (+{len(fb['names']) - 4} más)" if len(fb.get("names", [])) > 4 else ""
+            st.success(f"☁️ Se cargaron **{fb['count']}** lote(s) hacia Supabase: {preview}{extra}")
+        for w in fb.get("warnings", []):
+            st.warning(f"⚠️ {w}")
+
     all_opps_df = list_oportunidades()
     backend_info = get_backend_status()
     backend_icon = "☁️" if backend_info["mode"] == "Supabase" else "🗄️"
+    cloud_tag = " • Modo Nube activo" if CLOUD_MODE else ""
     st.caption(
-        f"{backend_icon} **Base de datos activa: {backend_info['mode']}** — {backend_info['detail']}"
+        f"{backend_icon} **Base de datos activa: {backend_info['mode']}**{cloud_tag} — {backend_info['detail']}"
     )
 
     m1, m2, m3, m4, m5 = st.columns(5)
@@ -1745,9 +2608,11 @@ def render_ranking_tab(drive_folder_path: str) -> None:
     m5.metric("🌍 Países Activos", f"{paises_activos}")
 
     st.markdown("---")
+    cfo_scored_df = render_cfo_advisor(all_opps_df)
+    st.markdown("---")
 
-    # Filtros: País, Vertical y Veredicto (default: GO y REVISAR)
-    f1, f2, f3 = st.columns([1.0, 1.4, 1.0])
+    # Filtros: País, Vertical (todas las verticales siempre visibles) y Veredicto
+    f1, f2, f3 = st.columns([1.0, 1.5, 1.0])
     with f1:
         sel_paises = st.multiselect(
             "🌍 País",
@@ -1759,8 +2624,8 @@ def render_ranking_tab(drive_folder_path: str) -> None:
     with f2:
         sel_verticales = st.multiselect(
             "🏢 Vertical",
-            options=VERTICALES_VALIDAS,
-            default=VERTICALES_VALIDAS,
+            options=VERTICALES_OPCIONES,
+            default=VERTICALES_OPCIONES,
             format_func=lambda v: VERTICAL_DISPLAY.get(v, v),
             key="rank_filter_vertical",
         )
@@ -1772,7 +2637,7 @@ def render_ranking_tab(drive_folder_path: str) -> None:
             key="rank_filter_veredicto",
         )
 
-    sort_col, btn_col = st.columns([3.0, 1.0])
+    sort_col, btn_col = st.columns([2.8, 1.2])
     with sort_col:
         spark_sort = st.radio(
             "Ordenamiento SPARK",
@@ -1787,11 +2652,25 @@ def render_ranking_tab(drive_folder_path: str) -> None:
         )
     with btn_col:
         st.markdown("<div style='height: 1.4rem;'></div>", unsafe_allow_html=True)
-        if st.button("🔄 Sincronizar ahora", width="stretch", key="rank_quick_sync_btn"):
-            migrate_pipeline_csv_if_needed()
-            res = sync_expedientes(drive_folder_path)
-            st.session_state["_last_sync_summary"] = res
-            st.rerun()
+        if CLOUD_MODE:
+            if st.button(
+                "📤 Subir expediente PDF/CSV",
+                type="primary",
+                width="stretch",
+                key="rank_cloud_upload_btn",
+            ):
+                st.session_state["_show_cloud_upload_rank"] = not st.session_state.get(
+                    "_show_cloud_upload_rank", False
+                )
+        else:
+            if st.button("🔄 Sincronizar ahora", width="stretch", key="rank_quick_sync_btn"):
+                migrate_pipeline_csv_if_needed()
+                res = sync_expedientes(drive_folder_path)
+                st.session_state["_last_sync_summary"] = res
+                st.rerun()
+
+    if CLOUD_MODE and st.session_state.get("_show_cloud_upload_rank", False):
+        render_cloud_upload_panel("rank")
 
     ranked_df = list_oportunidades(
         paises=sel_paises,
@@ -1801,19 +2680,27 @@ def render_ranking_tab(drive_folder_path: str) -> None:
     )
 
     if ranked_df.empty:
-        st.info(
-            "No hay oportunidades que coincidan con los filtros seleccionados. "
-            "Ajusta los filtros (por ejemplo, incluye `NO-GO`) o haz clic en **🔄 Sincronizar Expedientes**."
+        empty_hint = (
+            "Haz clic en **📤 Subir expediente PDF/CSV** para cargar nuevos lotes hacia Supabase o ajusta los filtros."
+            if CLOUD_MODE
+            else "Ajusta los filtros (por ejemplo, incluye `NO-GO`) o haz clic en **🔄 Sincronizar Expedientes**."
         )
+        st.info(f"No hay oportunidades que coincidan con los filtros seleccionados. {empty_hint}")
         return
+
+    score_map: Dict[object, float] = {}
+    if not cfo_scored_df.empty and "score_cfo" in cfo_scored_df.columns:
+        score_map = dict(zip(cfo_scored_df["id"], cfo_scored_df["score_cfo"]))
 
     badge_map = {"GO": "🟢 GO", "REVISAR": "🟡 REVISAR", "NO-GO": "🔴 NO-GO"}
     display_rank = ranked_df.copy()
     display_rank["Veredicto"] = display_rank["veredicto"].map(lambda v: badge_map.get(str(v), str(v)))
+    display_rank["score_cfo"] = display_rank["id"].map(score_map)
     display_rank = display_rank[
         [
             "id",
             "Veredicto",
+            "score_cfo",
             "nombre_lote",
             "pais",
             "vertical",
@@ -1829,6 +2716,7 @@ def render_ranking_tab(drive_folder_path: str) -> None:
     ].rename(
         columns={
             "id": "ID",
+            "score_cfo": "Score CFO",
             "nombre_lote": "Oportunidad / Lote",
             "pais": "País",
             "vertical": "Vertical",
@@ -1846,6 +2734,7 @@ def render_ranking_tab(drive_folder_path: str) -> None:
     st.dataframe(
         display_rank.style.format(
             {
+                "Score CFO": "{:.1f}",
                 "Asking ($)": "${:,.0f}",
                 "Capital Req. ($)": "${:,.0f}",
                 "Rentab. (%)": "{:.1f}%",
@@ -1908,21 +2797,44 @@ with st.sidebar:
     st.divider()
 
     st.markdown("### 🤖 Agente Proactivo (Supabase / SQLite)")
-    drive_folder_path = st.text_input(
-        "📁 Carpeta sincronizada Google Drive",
-        value=DEFAULT_DRIVE_DIR,
-        key="drive_sync_folder_input",
-        help="Ruta local sincronizada de Drive que se escanea junto con `/data` buscando nuevos PDFs, CSVs o JSONs.",
-    )
-    if st.button("🔄 Sincronizar Expedientes", width="stretch", key="sidebar_sync_btn"):
-        migrated_n = migrate_pipeline_csv_if_needed()
-        sync_res = sync_expedientes(drive_folder_path)
-        sync_res["migrated"] = migrated_n
-        st.session_state["_last_sync_summary"] = sync_res
-        st.rerun()
-
     sb_status = get_backend_status()
     sb_icon = "☁️" if sb_status["mode"] == "Supabase" else "🗄️"
+
+    if CLOUD_MODE:
+        drive_folder_path = ""
+        st.caption(f"☁️ **Modo Nube** • Backend: **{sb_status['mode']}**")
+        if st.button(
+            "📤 Subir expediente PDF/CSV",
+            type="primary",
+            width="stretch",
+            key="sidebar_cloud_upload_btn",
+        ):
+            st.session_state["_show_cloud_upload_sidebar"] = not st.session_state.get(
+                "_show_cloud_upload_sidebar", False
+            )
+        if st.session_state.get("_show_cloud_upload_sidebar", False):
+            render_cloud_upload_panel("sidebar")
+
+        if st.button("🔄 Refrescar desde Supabase", width="stretch", key="sidebar_cloud_refresh_btn"):
+            migrated_n = migrate_pipeline_csv_if_needed()
+            sync_res = sync_expedientes("")
+            sync_res["migrated"] = migrated_n
+            st.session_state["_last_sync_summary"] = sync_res
+            st.rerun()
+    else:
+        drive_folder_path = st.text_input(
+            "📁 Carpeta sincronizada Google Drive",
+            value=DEFAULT_DRIVE_DIR,
+            key="drive_sync_folder_input",
+            help="Ruta local sincronizada de Drive que se escanea junto con `/data` buscando nuevos PDFs, CSVs o JSONs.",
+        )
+        if st.button("🔄 Sincronizar Expedientes", width="stretch", key="sidebar_sync_btn"):
+            migrated_n = migrate_pipeline_csv_if_needed()
+            sync_res = sync_expedientes(drive_folder_path)
+            sync_res["migrated"] = migrated_n
+            st.session_state["_last_sync_summary"] = sync_res
+            st.rerun()
+
     last_sync = st.session_state.get("_last_sync_summary")
     if isinstance(last_sync, dict):
         mig_n = int(last_sync.get("migrated_sqlite", 0))
@@ -1931,9 +2843,14 @@ with st.sidebar:
             f"{sb_icon} Backend: **{sb_status['mode']}** • Nuevos: **{last_sync.get('added', 0)}** | "
             f"Omitidos: {last_sync.get('skipped', 0)}{mig_txt}"
         )
-        for w in last_sync.get("warnings", [])[:2]:
+        visible_warnings = [
+            w
+            for w in last_sync.get("warnings", [])
+            if not (CLOUD_MODE and "carpeta no accesible" in str(w).lower())
+        ]
+        for w in visible_warnings[:2]:
             st.caption(f"⚠️ {w}")
-    else:
+    elif not CLOUD_MODE:
         st.caption(f"{sb_icon} Backend: **{sb_status['mode']}**")
     st.divider()
 
@@ -1992,13 +2909,15 @@ with st.sidebar:
             "País",
             options=PAISES_VALIDOS,
             index=0,
+            format_func=lambda p: PAIS_DISPLAY.get(p, p),
             key="audit_pais_select",
         )
     with geo_c2:
         audit_vertical = st.selectbox(
             "Vertical",
-            options=VERTICALES_VALIDAS,
+            options=VERTICALES_OPCIONES,
             index=0,
+            format_func=lambda v: VERTICAL_DISPLAY.get(v, v),
             key="audit_vertical_select",
         )
     asking_price = st.number_input(

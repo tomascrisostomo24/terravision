@@ -34,7 +34,8 @@ PAIS_DISPLAY = {
 VERTICALES_VALIDAS = [
     "Build-to-Sell",
     "Section 8 / Fourplex",
-    "Industrial / Data Center",
+    "Industrial / Logística",
+    "Centros de Datos (Data Centers)",
     "Build-to-Suit",
     "Desarrollo POT",
     "Rehabilitacion / Cambio de Uso EU",
@@ -42,7 +43,8 @@ VERTICALES_VALIDAS = [
 VERTICAL_DISPLAY = {
     "Build-to-Sell": "Build-to-Sell",
     "Section 8 / Fourplex": "Section 8 / Fourplex",
-    "Industrial / Data Center": "Industrial / Data Center",
+    "Industrial / Logística": "Industrial / Logística",
+    "Centros de Datos (Data Centers)": "Centros de Datos (Data Centers)",
     "Build-to-Suit": "Build-to-Suit",
     "Desarrollo POT": "Desarrollo POT",
     "Rehabilitacion / Cambio de Uso EU": "Rehabilitación / Cambio de Uso EU",
@@ -351,10 +353,35 @@ def normalize_pais(raw: Optional[str]) -> str:
 
 def normalize_vertical(raw: Optional[str]) -> str:
     txt = str(raw or "").strip()
-    low = txt.lower().replace("ó", "o").replace("á", "a").replace("é", "e").replace("í", "i")
+    low = (
+        txt.lower()
+        .replace("ó", "o")
+        .replace("á", "a")
+        .replace("é", "e")
+        .replace("í", "i")
+        .replace("ú", "u")
+    )
     for v in VERTICALES_VALIDAS:
-        if low == v.lower():
+        v_norm = (
+            v.lower()
+            .replace("ó", "o")
+            .replace("á", "a")
+            .replace("é", "e")
+            .replace("í", "i")
+            .replace("ú", "u")
+        )
+        if low == v_norm:
             return v
+    if any(k in low for k in ["centro de datos", "centros de datos", "data center", "datacenter"]):
+        return "Centros de Datos (Data Centers)"
+    if any(k in low for k in ["industrial", "logistica", "logistics", "warehouse", "bodega"]):
+        return "Industrial / Logística"
+    if any(k in low for k in ["section 8", "fourplex", "quadplex", "multifamily"]):
+        return "Section 8 / Fourplex"
+    if "build-to-suit" in low or "build to suit" in low:
+        return "Build-to-Suit"
+    if "desarrollo pot" in low or low == "pot":
+        return "Desarrollo POT"
     if "rehabilitacion" in low or "cambio de uso" in low:
         return "Rehabilitacion / Cambio de Uso EU"
     return txt if txt in VERTICALES_VALIDAS else "Build-to-Sell"
@@ -384,8 +411,10 @@ def infer_vertical_from_text(text: str, pais: str = "USA") -> str:
     low = text.lower()
     if any(k in low for k in ["section 8", "fourplex", "quadplex", "cuadruplex", "cuádruplex", "duplex", "triplex", "multifamily", "btr"]):
         return "Section 8 / Fourplex"
-    if any(k in low for k in ["data center", "datacenter", "industrial", "bodega", "warehouse", "logistica", "logística", "logistics", "megawatt"]):
-        return "Industrial / Data Center"
+    if any(k in low for k in ["data center", "datacenter", "centro de datos", "centros de datos", "megawatt", "hyperscale", "colocation"]):
+        return "Centros de Datos (Data Centers)"
+    if any(k in low for k in ["industrial", "bodega", "warehouse", "logistica", "logística", "logistics", "nave industrial", "parque industrial"]):
+        return "Industrial / Logística"
     if any(k in low for k in ["build-to-suit", "build to suit", "bts", "llave en mano", "triple net", "nnn"]):
         return "Build-to-Suit"
     if any(k in low for k in ["rehabilitacion", "rehabilitación", "cambio de uso", "reforma integral", "edificio historico", "edificio histórico"]):
