@@ -44,6 +44,7 @@ from db_store import (
     sync_sqlite_to_supabase,
     upsert_oportunidad,
 )
+from drive_gemini_agent import sync_drive_inbox_with_gemini
 from scanner_local import (
     DEFAULT_DRIVE_DIR,
     _clean_lot_name,
@@ -2810,7 +2811,21 @@ def compute_cfo_ranking(df: pd.DataFrame) -> pd.DataFrame:
     out["cfo_dom_is_est"] = dom_vals <= 0
 
     base_months = out["vertical"].map(lambda v: float(VERTICAL_CYCLE_MONTHS.get(normalize_vertical(str(v)), 8.0)))
-    out["cfo_cycle_months"] = (base_months + (out["cfo_dom_eff"] / 30.0)).round(2)
+    default_cycle = (base_months + (out["cfo_dom_eff"] / 30.0)).round(2)
+
+    def _extract_explicit_months(notas_val: object) -> Optional[float]:
+        m = re.search(r"Tiempo estimado\s*:\s*([\d]+(?:[.,]\d+)?)\s*mes", str(notas_val or ""), re.IGNORECASE)
+        if m:
+            try:
+                val = float(m.group(1).replace(",", "."))
+                if val > 0:
+                    return round(val, 2)
+            except ValueError:
+                pass
+        return None
+
+    explicit_cycle = out["notas_agente"].map(_extract_explicit_months) if "notas_agente" in out.columns else pd.Series([None] * len(out))
+    out["cfo_cycle_months"] = explicit_cycle.combine_first(default_cycle).astype(float).round(2)
 
     # Sub-scores normalizados 0-100 con anclas financieras estables
     roe_cap = max(120.0, float(out["cfo_roe"].max()))
@@ -2908,11 +2923,55 @@ def render_clean_sidebar(all_opps_df: pd.DataFrame) -> None:
             unsafe_allow_html=True,
         )
 
+        if st.button("🤖 Sincronizar Drive", type="primary", width="stretch", key="sidebar_sync_drive_ai_btn"):
+            with st.spinner("🤖 Leyendo TERRAVISION-INBOX y analizando con Gemini..."):
+                st.session_state["_drive_ai_sync_feedback"] = sync_drive_inbox_with_gemini()
+            st.rerun()
+
         if st.button("🔄 Refrescar datos", width="stretch", key="sidebar_refresh_data_btn"):
             migrate_pipeline_csv_if_needed()
             drive_dir = "" if CLOUD_MODE else str(st.session_state.get("drive_sync_folder_input", DEFAULT_DRIVE_DIR))
             st.session_state["_last_sync_summary"] = sync_expedientes(drive_dir)
             st.rerun()
+
+        drive_fb = st.session_state.get("_drive_ai_sync_feedback")
+        if isinstance(drive_fb, dict):
+            if drive_fb.get("error"):
+                st.error(f"⚠️ {drive_fb['error']}")
+            else:
+                files_read = int(drive_fb.get("files_read", 0))
+                lots_saved = int(drive_fb.get("lots_saved", 0))
+                files_skipped = int(drive_fb.get("files_skipped", 0))
+                total_in_folder = int(drive_fb.get("total_in_folder", 0))
+                backend_used = str(drive_fb.get("backend") or "Supabase")
+
+                if lots_saved > 0:
+                    st.success(
+                        f"✅ **Drive sincronizado:** leídos **{files_read}** archivo(s) nuevo(s) y guardados "
+                        f"**{lots_saved}** lote(s) en **{backend_used}** "
+                        f"({files_skipped} omitido(s) por ya existir)."
+                    )
+                    saved_items = drive_fb.get("saved_lots") or []
+                    if saved_items:
+                        preview_lines = [
+                            f"• **{it['nombre']}** — {it['veredicto']} (Score {float(it['score_cfo']):.1f})"
+                            for it in saved_items[:5]
+                        ]
+                        if len(saved_items) > 5:
+                            preview_lines.append(f"• …y {len(saved_items) - 5} lote(s) más")
+                        st.caption("\n".join(preview_lines))
+                elif files_read == 0:
+                    st.info(
+                        f"ℹ️ Sin archivos nuevos en **TERRAVISION-INBOX** "
+                        f"({total_in_folder} archivo(s) en carpeta, {files_skipped} ya sincronizado(s))."
+                    )
+                else:
+                    st.warning(
+                        f"⚠️ Se leyeron **{files_read}** archivo(s) nuevo(s), pero no se guardaron lotes nuevos."
+                    )
+
+                for warn in (drive_fb.get("warnings") or [])[:3]:
+                    st.warning(f"⚠️ {warn}")
 
 
 # ---------------------------------------------------------------------------
