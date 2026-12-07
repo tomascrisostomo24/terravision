@@ -164,10 +164,11 @@ if not st.session_state.get("_initial_scan_done"):
     st.session_state["_initial_scan_done"] = True
     st.session_state["_last_sync_summary"] = sync_expedientes("" if CLOUD_MODE else DEFAULT_DRIVE_DIR)
 
-# Aplicar transferencia de lote desde Pestaña 1 ("🎯 Ranking Proactivo") ANTES de instanciar widgets
+# Aplicar transferencia de lote hacia el Modo Experto ANTES de instanciar widgets
 if "_pending_audit_load" in st.session_state:
     _opp = st.session_state.pop("_pending_audit_load")
     st.session_state["_active_audit_opp"] = _opp
+    st.session_state["_expand_expert_mode"] = True
     if float(_opp.get("asking_price") or 0.0) > 0:
         st.session_state["asking_price_input"] = float(_opp["asking_price"])
     if str(_opp.get("nombre_lote") or "").strip():
@@ -181,320 +182,970 @@ if "_pending_audit_load" in st.session_state:
     if _mod in ("Preventa / CP Loan (Asset-Light)", "Spec Build Tradicional"):
         st.session_state["financing_model_mode"] = _mod
     st.session_state["_audit_loaded_banner"] = (
-        f"Lote **{_opp.get('nombre_lote')}** ({_opp.get('pais')} • {_opp.get('vertical')}) cargado en "
-        "**🔬 Auditoría Profunda**. Haz clic en la pestaña 2 arriba para auditarlo."
+        f"Proyecto **{_opp.get('nombre_lote')}** ({PAIS_DISPLAY.get(str(_opp.get('pais')), _opp.get('pais'))} • "
+        f"{VERTICAL_DISPLAY.get(str(_opp.get('vertical')), _opp.get('vertical'))}) cargado en "
+        "**⚙️ Modo Experto y Auditoría Profunda**."
     )
 
+
+def _clean_html(raw: str) -> str:
+    """Elimina sangría inicial por línea para evitar que Markdown interprete bloques HTML/SVG como código."""
+    return "\n".join(line.strip() for line in raw.splitlines() if line.strip())
+
+
 # ---------------------------------------------------------------------------
-# Estilos visuales (semáforo, tarjetas KPI y bloques de análisis)
+# Estilos visuales — PropTech Futurista (Neón Eléctrico + Glassmorphism)
 # ---------------------------------------------------------------------------
 st.markdown(
-    """
-    <style>
-    .block-container {
-        padding-top: 1.4rem;
-        padding-bottom: 2rem;
-    }
-    .verdict-banner {
-        border-radius: 14px;
-        padding: 1.35rem 1.6rem;
-        margin-bottom: 1.2rem;
-        border-left: 10px solid;
-        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
-    }
-    .verdict-go {
-        background: linear-gradient(135deg, #ecfdf3 0%, #d1fae5 100%);
-        border-left-color: #059669;
-        color: #064e3b;
-    }
-    .verdict-caution {
-        background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
-        border-left-color: #d97706;
-        color: #78350f;
-    }
-    .verdict-nogo {
-        background: linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%);
-        border-left-color: #dc2626;
-        color: #7f1d1d;
-    }
-    .verdict-title {
-        font-size: 2.1rem;
-        font-weight: 800;
-        letter-spacing: 0.03em;
-        margin: 0;
-        line-height: 1.15;
-    }
-    .verdict-subtitle {
-        font-size: 0.98rem;
-        margin-top: 0.35rem;
-        opacity: 0.92;
-    }
-    .verdict-reasons {
-        margin: 0.65rem 0 0 1.2rem;
-        padding: 0;
-        font-size: 0.93rem;
-    }
-    .verdict-reasons li {
-        margin-bottom: 0.2rem;
-    }
-    .kpi-card {
-        background: #ffffff;
-        border: 1px solid #e5e7eb;
-        border-radius: 12px;
-        padding: 0.95rem 1.05rem;
-        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
-        height: 100%;
-    }
-    .kpi-label {
-        font-size: 0.74rem;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        color: #64748b;
-        margin-bottom: 0.28rem;
-    }
-    .kpi-value {
-        font-size: 1.48rem;
-        font-weight: 800;
-        color: #0f172a;
-        line-height: 1.2;
-    }
-    .kpi-subvalue {
-        font-size: 0.88rem;
-        font-weight: 700;
-        color: #0f766e;
-        margin-top: 0.18rem;
-    }
-    .kpi-delta-pos {
-        font-size: 0.80rem;
-        font-weight: 600;
-        color: #059669;
-        margin-top: 0.3rem;
-    }
-    .kpi-delta-neg {
-        font-size: 0.80rem;
-        font-weight: 600;
-        color: #dc2626;
-        margin-top: 0.3rem;
-    }
-    .kpi-delta-warn {
-        font-size: 0.80rem;
-        font-weight: 600;
-        color: #d97706;
-        margin-top: 0.3rem;
-    }
-    .kpi-delta-neutral {
-        font-size: 0.80rem;
-        color: #475569;
-        margin-top: 0.3rem;
-    }
-    .evidence-box {
-        background: #f8fafc;
-        border-left: 3px solid #94a3b8;
-        padding: 0.45rem 0.7rem;
-        border-radius: 0 6px 6px 0;
-        font-size: 0.83rem;
-        color: #334155;
-        margin-bottom: 0.85rem;
-    }
-    .bim-badge-ok {
-        display: inline-block;
-        padding: 0.15rem 0.55rem;
-        border-radius: 999px;
-        background: #d1fae5;
-        color: #065f46;
-        font-weight: 700;
-        font-size: 0.78rem;
-    }
-    .bim-badge-warn {
-        display: inline-block;
-        padding: 0.15rem 0.55rem;
-        border-radius: 999px;
-        background: #fef3c7;
-        color: #92400e;
-        font-weight: 700;
-        font-size: 0.78rem;
-    }
-    .bim-badge-crit {
-        display: inline-block;
-        padding: 0.15rem 0.55rem;
-        border-radius: 999px;
-        background: #fee2e2;
-        color: #991b1b;
-        font-weight: 700;
-        font-size: 0.78rem;
-    }
-    .section-tag {
-        font-size: 0.78rem;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-        color: #0f766e;
-    }
-    .ceiling-box {
-        background: linear-gradient(135deg, #f0fdfa 0%, #ccfbf1 100%);
-        border: 1px solid #5eead4;
-        border-left: 6px solid #0d9488;
-        border-radius: 12px;
-        padding: 1rem 1.2rem;
-        margin-top: 0.6rem;
-        color: #134e4a;
-    }
-    .ceiling-box-warn {
-        background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
-        border: 1px solid #fcd34d;
-        border-left: 6px solid #d97706;
-        border-radius: 12px;
-        padding: 1rem 1.2rem;
-        margin-top: 0.6rem;
-        color: #78350f;
-    }
-    .ceiling-title {
-        font-size: 0.82rem;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        margin-bottom: 0.25rem;
-    }
-    .ceiling-price {
-        font-size: 1.75rem;
-        font-weight: 800;
-        line-height: 1.2;
-    }
-    .ceiling-detail {
-        font-size: 0.88rem;
-        margin-top: 0.3rem;
-    }
-    .cfo-card {
-        border-radius: 14px;
-        padding: 1.15rem 1.3rem;
-        border: 1px solid #cbd5e1;
-        box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
-        height: 100%;
-    }
-    .cfo-winner-go {
-        background: linear-gradient(135deg, #ecfdf5 0%, #f0fdfa 100%);
-        border-color: #6ee7b7;
-        border-left: 7px solid #059669;
-        color: #064e3b;
-    }
-    .cfo-winner-rev {
-        background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
-        border-color: #fcd34d;
-        border-left: 7px solid #d97706;
-        color: #78350f;
-    }
-    .cfo-winner-nogo {
-        background: linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%);
-        border-color: #fca5a5;
-        border-left: 7px solid #dc2626;
-        color: #7f1d1d;
-    }
-    .cfo-tradeoff {
-        background: linear-gradient(135deg, #f8fafc 0%, #eef2ff 100%);
-        border-color: #c7d2fe;
-        border-left: 7px solid #4f46e5;
-        color: #1e293b;
-    }
-    .cfo-kicker {
-        font-size: 0.74rem;
-        font-weight: 800;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-        opacity: 0.85;
-        margin-bottom: 0.2rem;
-    }
-    .cfo-name {
-        font-size: 1.25rem;
-        font-weight: 800;
-        line-height: 1.25;
-        margin-bottom: 0.25rem;
-    }
-    .cfo-score-badge {
-        display: inline-block;
-        padding: 0.22rem 0.68rem;
-        border-radius: 999px;
-        background: #0f172a;
-        color: #ffffff;
-        font-weight: 800;
-        font-size: 0.88rem;
-        margin-right: 0.45rem;
-    }
-    .cfo-meta-pill {
-        display: inline-block;
-        padding: 0.18rem 0.55rem;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.78);
-        border: 1px solid rgba(15, 23, 42, 0.12);
-        font-size: 0.78rem;
-        font-weight: 700;
-        margin-right: 0.3rem;
-        margin-top: 0.2rem;
-    }
-    .cfo-mini-grid {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 0.5rem;
-        margin: 0.8rem 0 0.7rem 0;
-    }
-    .cfo-mini-box {
-        background: rgba(255, 255, 255, 0.82);
-        border: 1px solid rgba(15, 23, 42, 0.09);
-        border-radius: 9px;
-        padding: 0.48rem 0.6rem;
-    }
-    .cfo-mini-lbl {
-        font-size: 0.69rem;
-        font-weight: 700;
-        text-transform: uppercase;
-        color: #64748b;
-    }
-    .cfo-mini-val {
-        font-size: 1.02rem;
-        font-weight: 800;
-        color: #0f172a;
-    }
-    .cfo-mini-sub {
-        font-size: 0.73rem;
-        color: #334155;
-    }
-    .cfo-bullets {
-        margin: 0.4rem 0 0 1.1rem;
-        padding: 0;
-        font-size: 0.87rem;
-        line-height: 1.45;
-    }
-    .cfo-bullets li {
-        margin-bottom: 0.25rem;
-    }
-    .cfo-vs-table {
-        width: 100%;
-        border-collapse: collapse;
-        font-size: 0.83rem;
-        margin: 0.65rem 0;
-        background: rgba(255, 255, 255, 0.78);
-        border-radius: 8px;
-        overflow: hidden;
-    }
-    .cfo-vs-table th, .cfo-vs-table td {
-        padding: 0.38rem 0.5rem;
-        border-bottom: 1px solid #e2e8f0;
-        text-align: left;
-    }
-    .cfo-vs-table th {
-        background: rgba(79, 70, 229, 0.08);
-        font-weight: 700;
-        color: #312e81;
-    }
-    .cfo-vs-table td.num {
-        text-align: right;
-        font-variant-numeric: tabular-nums;
-        font-weight: 600;
-    }
-    </style>
-    """,
+    _clean_html(
+        """
+        <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700;800&display=swap');
+
+        :root {
+            --tv-bg: #070B14;
+            --tv-bg-alt: #0D1326;
+            --tv-glass: rgba(17, 25, 40, 0.78);
+            --tv-glass-strong: rgba(13, 19, 38, 0.88);
+            --tv-border: rgba(0, 245, 255, 0.28);
+            --tv-border-violet: rgba(168, 85, 247, 0.34);
+            --tv-cyan: #00F5FF;
+            --tv-violet: #A855F7;
+            --tv-violet-deep: #9D4EDD;
+            --tv-green: #00FF9D;
+            --tv-amber: #FFB703;
+            --tv-red: #FF4D6D;
+            --tv-text: #F1F5F9;
+            --tv-muted: #94A3B8;
+        }
+
+        /* Fondo global oscuro profundo con halo neón sutil */
+        .stApp, [data-testid="stAppViewContainer"] {
+            background:
+                radial-gradient(circle at 12% 4%, rgba(0, 245, 255, 0.08) 0%, rgba(7, 11, 20, 0) 38%),
+                radial-gradient(circle at 88% 8%, rgba(157, 78, 221, 0.11) 0%, rgba(7, 11, 20, 0) 40%),
+                linear-gradient(180deg, #070B14 0%, #0A1020 55%, #070B14 100%) !important;
+            color: var(--tv-text) !important;
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
+        }
+
+        header[data-testid="stHeader"] {
+            background: rgba(7, 11, 20, 0.72) !important;
+            backdrop-filter: blur(12px);
+        }
+
+        .block-container {
+            padding-top: 1.15rem !important;
+            padding-bottom: 2.8rem !important;
+            max-width: 1380px;
+        }
+
+        /* Evitar textos cortados con "..." en toda la app */
+        h1, h2, h3, h4, p, span, div, label,
+        [data-testid="stMetricLabel"],
+        [data-testid="stMetricValue"],
+        [data-testid="stMetricDelta"] {
+            overflow-wrap: break-word;
+            word-break: normal;
+        }
+        [data-testid="stMetricLabel"] > div,
+        [data-testid="stMetricValue"] > div,
+        [data-testid="stMetricDelta"] > div {
+            white-space: normal !important;
+            overflow: visible !important;
+            text-overflow: unset !important;
+        }
+
+        /* Sidebar limpio y futurista */
+        section[data-testid="stSidebar"] {
+            background: linear-gradient(180deg, #090F1E 0%, #0D1326 60%, #080C18 100%) !important;
+            border-right: 1px solid rgba(0, 245, 255, 0.18) !important;
+        }
+        section[data-testid="stSidebar"] .block-container {
+            padding-top: 1.2rem !important;
+        }
+
+        .tv-sb-brand {
+            padding: 1.1rem 1rem;
+            border-radius: 16px;
+            background: linear-gradient(145deg, rgba(17, 25, 40, 0.90), rgba(13, 19, 38, 0.72));
+            border: 1px solid rgba(0, 245, 255, 0.30);
+            box-shadow: 0 0 26px rgba(0, 245, 255, 0.10);
+            margin-bottom: 1rem;
+            text-align: left;
+        }
+        .tv-sb-logo-row {
+            display: flex;
+            align-items: center;
+            gap: 0.65rem;
+        }
+        .tv-sb-title {
+            font-family: 'Space Grotesk', 'Inter', sans-serif;
+            font-size: 1.38rem;
+            font-weight: 800;
+            letter-spacing: 0.04em;
+            background: linear-gradient(90deg, #FFFFFF 0%, #00F5FF 65%, #A855F7 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            text-shadow: 0 0 20px rgba(0, 245, 255, 0.22);
+            line-height: 1.1;
+        }
+        .tv-sb-sub {
+            font-size: 0.76rem;
+            color: #94A3B8;
+            margin-top: 0.32rem;
+            letter-spacing: 0.02em;
+        }
+
+        .tv-status-pill {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            padding: 0.55rem 0.85rem;
+            border-radius: 12px;
+            background: rgba(0, 255, 157, 0.08);
+            border: 1px solid rgba(0, 255, 157, 0.34);
+            color: #A7F3D0;
+            font-size: 0.84rem;
+            font-weight: 600;
+            margin-bottom: 1rem;
+        }
+        .tv-status-pill-local {
+            background: rgba(255, 183, 3, 0.09);
+            border: 1px solid rgba(255, 183, 3, 0.36);
+            color: #FDE68A;
+        }
+
+        .tv-sb-stats {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0.65rem;
+            margin-bottom: 1.1rem;
+        }
+        .tv-sb-stat-box {
+            background: rgba(17, 25, 40, 0.78);
+            border: 1px solid rgba(0, 245, 255, 0.24);
+            border-radius: 14px;
+            padding: 0.82rem 0.75rem;
+            text-align: center;
+        }
+        .tv-sb-stat-box-go {
+            border-color: rgba(0, 255, 157, 0.35);
+            background: linear-gradient(160deg, rgba(17, 25, 40, 0.84), rgba(0, 255, 157, 0.07));
+        }
+        .tv-sb-stat-lbl {
+            font-size: 0.71rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: #94A3B8;
+            margin-bottom: 0.2rem;
+        }
+        .tv-sb-stat-val {
+            font-family: 'Space Grotesk', 'Inter', sans-serif;
+            font-size: 1.55rem;
+            font-weight: 800;
+            color: #F8FAFC;
+            line-height: 1.15;
+        }
+        .tv-sb-stat-val-go {
+            color: #00FF9D;
+            text-shadow: 0 0 14px rgba(0, 255, 157, 0.28);
+        }
+
+        /* Hero Visual Banner */
+        .tv-hero {
+            position: relative;
+            overflow: hidden;
+            border-radius: 20px;
+            border: 1px solid rgba(0, 245, 255, 0.32);
+            background: linear-gradient(125deg, #070B14 0%, #0D1326 52%, #170F2E 100%);
+            box-shadow: 0 16px 46px rgba(0, 0, 0, 0.55), 0 0 32px rgba(0, 245, 255, 0.09);
+            padding: 1.85rem 2.1rem;
+            margin-bottom: 1.35rem;
+            min-height: 185px;
+            display: flex;
+            align-items: center;
+        }
+        .tv-hero-svg-wrap {
+            position: absolute;
+            inset: 0;
+            z-index: 0;
+            pointer-events: none;
+            overflow: hidden;
+        }
+        .tv-hero-svg-wrap svg {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+        .tv-hero-scrim {
+            position: absolute;
+            inset: 0;
+            z-index: 1;
+            background: linear-gradient(
+                90deg,
+                rgba(7, 11, 20, 0.94) 0%,
+                rgba(7, 11, 20, 0.80) 44%,
+                rgba(13, 19, 38, 0.35) 75%,
+                rgba(13, 19, 38, 0.12) 100%
+            );
+            pointer-events: none;
+        }
+        .tv-hero-content {
+            position: relative;
+            z-index: 2;
+            max-width: 680px;
+        }
+        .tv-hero-kicker {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.45rem;
+            padding: 0.28rem 0.78rem;
+            border-radius: 999px;
+            background: rgba(0, 245, 255, 0.10);
+            border: 1px solid rgba(0, 245, 255, 0.35);
+            color: #00F5FF;
+            font-size: 0.74rem;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            margin-bottom: 0.65rem;
+        }
+        .tv-hero-title {
+            font-family: 'Space Grotesk', 'Inter', sans-serif;
+            font-size: 2.2rem;
+            font-weight: 800;
+            line-height: 1.12;
+            margin: 0 0 0.48rem 0;
+            background: linear-gradient(90deg, #FFFFFF 0%, #E0F2FE 48%, #00F5FF 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        .tv-hero-sub {
+            font-size: 1.02rem;
+            line-height: 1.5;
+            color: #CBD5E1;
+            margin: 0 0 0.95rem 0;
+            max-width: 590px;
+        }
+        .tv-hero-chips {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+        }
+        .tv-hero-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.35rem;
+            padding: 0.28rem 0.72rem;
+            border-radius: 999px;
+            background: rgba(17, 25, 40, 0.80);
+            border: 1px solid rgba(168, 85, 247, 0.35);
+            color: #E2E8F0;
+            font-size: 0.78rem;
+            font-weight: 600;
+        }
+
+        /* Pestañas superiores (st.tabs) */
+        div[data-testid="stTabs"] button[data-baseweb="tab"] {
+            background: rgba(17, 25, 40, 0.65) !important;
+            border: 1px solid rgba(148, 163, 184, 0.18) !important;
+            border-radius: 12px !important;
+            padding: 0.65rem 1.35rem !important;
+            margin-right: 0.55rem !important;
+            color: #CBD5E1 !important;
+            font-weight: 700 !important;
+            font-size: 0.96rem !important;
+            transition: all 0.2s ease !important;
+        }
+        div[data-testid="stTabs"] button[data-baseweb="tab"]:hover {
+            border-color: rgba(0, 245, 255, 0.48) !important;
+            color: #FFFFFF !important;
+            background: rgba(17, 25, 40, 0.92) !important;
+        }
+        div[data-testid="stTabs"] button[data-baseweb="tab"][aria-selected="true"] {
+            background: linear-gradient(135deg, rgba(0, 245, 255, 0.18) 0%, rgba(157, 78, 221, 0.26) 100%) !important;
+            border: 1px solid rgba(0, 245, 255, 0.68) !important;
+            color: #FFFFFF !important;
+            box-shadow: 0 0 22px rgba(0, 245, 255, 0.18) !important;
+        }
+        div[data-testid="stTabs"] [data-baseweb="tab-highlight"] {
+            display: none !important;
+        }
+        div[data-testid="stTabs"] [data-baseweb="tab-list"] {
+            gap: 0.35rem;
+            border-bottom: 1px solid rgba(0, 245, 255, 0.14);
+            padding-bottom: 0.75rem;
+            margin-bottom: 1.15rem;
+        }
+
+        /* Botones primarios estilo Neón */
+        div.stButton > button[kind="primary"],
+        div[data-testid="stFormSubmitButton"] > button[kind="primary"] {
+            background: linear-gradient(135deg, #00D4FF 0%, #7C3AED 55%, #9D4EDD 100%) !important;
+            color: #FFFFFF !important;
+            border: 1px solid rgba(0, 245, 255, 0.62) !important;
+            border-radius: 12px !important;
+            font-weight: 800 !important;
+            font-size: 0.98rem !important;
+            padding: 0.68rem 1.3rem !important;
+            box-shadow: 0 0 24px rgba(0, 245, 255, 0.24), 0 6px 18px rgba(124, 58, 237, 0.28) !important;
+            transition: transform 0.15s ease, box-shadow 0.2s ease !important;
+        }
+        div.stButton > button[kind="primary"]:hover,
+        div[data-testid="stFormSubmitButton"] > button[kind="primary"]:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 0 32px rgba(0, 245, 255, 0.42), 0 8px 24px rgba(157, 78, 221, 0.40) !important;
+        }
+        div.stButton > button:not([kind="primary"]),
+        div.stDownloadButton > button {
+            background: rgba(17, 25, 40, 0.82) !important;
+            color: #E2E8F0 !important;
+            border: 1px solid rgba(0, 245, 255, 0.28) !important;
+            border-radius: 12px !important;
+            font-weight: 600 !important;
+        }
+        div.stButton > button:not([kind="primary"]):hover,
+        div.stDownloadButton > button:hover {
+            border-color: rgba(0, 245, 255, 0.65) !important;
+            color: #FFFFFF !important;
+            box-shadow: 0 0 16px rgba(0, 245, 255, 0.18) !important;
+        }
+
+        /* File uploader estilo neón futurista */
+        [data-testid="stFileUploaderDropzone"] {
+            background: rgba(17, 25, 40, 0.78) !important;
+            border: 2px dashed rgba(0, 245, 255, 0.42) !important;
+            border-radius: 16px !important;
+            padding: 1.75rem 1.35rem !important;
+            transition: border-color 0.2s ease, box-shadow 0.2s ease !important;
+        }
+        [data-testid="stFileUploaderDropzone"]:hover {
+            border-color: #00F5FF !important;
+            box-shadow: 0 0 24px rgba(0, 245, 255, 0.16) !important;
+        }
+
+        /* Formularios y Expanders Glassmorphism */
+        div[data-testid="stForm"] {
+            background: rgba(17, 25, 40, 0.78) !important;
+            backdrop-filter: blur(16px);
+            border: 1px solid rgba(0, 245, 255, 0.28) !important;
+            border-radius: 18px !important;
+            padding: 1.55rem 1.65rem !important;
+            box-shadow: 0 12px 36px rgba(0, 0, 0, 0.42) !important;
+        }
+        div[data-testid="stExpander"] {
+            background: rgba(17, 25, 40, 0.72) !important;
+            border: 1px solid rgba(168, 85, 247, 0.30) !important;
+            border-radius: 16px !important;
+            overflow: hidden;
+        }
+        div[data-testid="stExpander"] summary {
+            font-weight: 700 !important;
+            color: #E2E8F0 !important;
+        }
+
+        /* Tarjetas Glassmorphism Reutilizables */
+        .tv-glass {
+            background: rgba(17, 25, 40, 0.78);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(0, 245, 255, 0.28);
+            border-radius: 18px;
+            padding: 1.45rem 1.65rem;
+            box-shadow: 0 12px 36px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+            margin-bottom: 1.1rem;
+        }
+        .tv-glass-winner-go {
+            border-color: rgba(0, 255, 157, 0.48);
+            box-shadow: 0 14px 40px rgba(0, 0, 0, 0.48), 0 0 32px rgba(0, 255, 157, 0.10);
+            background: linear-gradient(140deg, rgba(17, 25, 40, 0.88) 0%, rgba(7, 36, 36, 0.78) 100%);
+        }
+        .tv-glass-winner-rev {
+            border-color: rgba(255, 183, 3, 0.48);
+            box-shadow: 0 14px 40px rgba(0, 0, 0, 0.48), 0 0 28px rgba(255, 183, 3, 0.08);
+            background: linear-gradient(140deg, rgba(17, 25, 40, 0.88) 0%, rgba(40, 30, 12, 0.78) 100%);
+        }
+        .tv-glass-winner-nogo {
+            border-color: rgba(255, 77, 109, 0.48);
+            box-shadow: 0 14px 40px rgba(0, 0, 0, 0.48), 0 0 28px rgba(255, 77, 109, 0.09);
+            background: linear-gradient(140deg, rgba(17, 25, 40, 0.88) 0%, rgba(45, 14, 24, 0.78) 100%);
+        }
+        .tv-glass-violet {
+            border-color: rgba(168, 85, 247, 0.34);
+            background: linear-gradient(145deg, rgba(17, 25, 40, 0.82) 0%, rgba(28, 17, 48, 0.76) 100%);
+        }
+
+        .tv-pill-row {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 0.5rem;
+            margin-bottom: 0.7rem;
+        }
+        .tv-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.35rem;
+            padding: 0.30rem 0.78rem;
+            border-radius: 999px;
+            font-size: 0.82rem;
+            font-weight: 800;
+            letter-spacing: 0.03em;
+        }
+        .tv-badge-go {
+            background: rgba(0, 255, 157, 0.14);
+            border: 1px solid rgba(0, 255, 157, 0.58);
+            color: #00FF9D;
+            box-shadow: 0 0 14px rgba(0, 255, 157, 0.16);
+        }
+        .tv-badge-rev {
+            background: rgba(255, 183, 3, 0.15);
+            border: 1px solid rgba(255, 183, 3, 0.55);
+            color: #FFD166;
+        }
+        .tv-badge-nogo {
+            background: rgba(255, 77, 109, 0.16);
+            border: 1px solid rgba(255, 77, 109, 0.58);
+            color: #FF758F;
+        }
+        .tv-badge-score {
+            background: linear-gradient(135deg, rgba(0, 245, 255, 0.18), rgba(168, 85, 247, 0.24));
+            border: 1px solid rgba(0, 245, 255, 0.52);
+            color: #FFFFFF;
+        }
+        .tv-badge-meta {
+            background: rgba(15, 23, 42, 0.72);
+            border: 1px solid rgba(148, 163, 184, 0.28);
+            color: #E2E8F0;
+            font-weight: 600;
+        }
+
+        .tv-winner-name {
+            font-family: 'Space Grotesk', 'Inter', sans-serif;
+            font-size: 1.85rem;
+            font-weight: 800;
+            color: #FFFFFF;
+            line-height: 1.2;
+            margin: 0.15rem 0 0.5rem 0;
+        }
+        .tv-winner-summary {
+            font-size: 1.0rem;
+            color: #CBD5E1;
+            line-height: 1.55;
+            margin: 0;
+        }
+
+        /* 3 Métricas Grandes con Acentos Neón */
+        .tv-big-metric {
+            background: rgba(17, 25, 40, 0.80);
+            backdrop-filter: blur(16px);
+            border-radius: 18px;
+            padding: 1.35rem 1.45rem;
+            border: 1px solid rgba(0, 245, 255, 0.28);
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.38);
+            height: 100%;
+        }
+        .tv-big-metric-cyan {
+            border-top: 3px solid #00F5FF;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.38), 0 0 22px rgba(0, 245, 255, 0.09);
+        }
+        .tv-big-metric-green {
+            border-top: 3px solid #00FF9D;
+            border-color: rgba(0, 255, 157, 0.34);
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.38), 0 0 24px rgba(0, 255, 157, 0.11);
+        }
+        .tv-big-metric-violet {
+            border-top: 3px solid #A855F7;
+            border-color: rgba(168, 85, 247, 0.36);
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.38), 0 0 22px rgba(168, 85, 247, 0.11);
+        }
+        .tv-big-lbl {
+            font-size: 0.86rem;
+            font-weight: 700;
+            color: #94A3B8;
+            letter-spacing: 0.02em;
+            margin-bottom: 0.45rem;
+        }
+        .tv-big-val {
+            font-family: 'Space Grotesk', 'Inter', sans-serif;
+            font-size: 2.05rem;
+            font-weight: 800;
+            line-height: 1.15;
+            color: #FFFFFF;
+            margin-bottom: 0.35rem;
+        }
+        .tv-big-val-cyan { color: #00F5FF; }
+        .tv-big-val-green { color: #00FF9D; }
+        .tv-big-val-violet { color: #C084FC; }
+        .tv-big-sub {
+            font-size: 0.88rem;
+            color: #CBD5E1;
+            line-height: 1.4;
+        }
+
+        /* Lista de explicación del Asesor Financiero */
+        .tv-section-heading {
+            font-family: 'Space Grotesk', 'Inter', sans-serif;
+            font-size: 1.18rem;
+            font-weight: 800;
+            color: #F8FAFC;
+            margin: 0 0 0.7rem 0;
+            display: flex;
+            align-items: center;
+            gap: 0.45rem;
+        }
+        .tv-advisor-list {
+            margin: 0.35rem 0 0 0;
+            padding: 0;
+            list-style: none;
+        }
+        .tv-advisor-list li {
+            position: relative;
+            padding: 0.65rem 0.9rem 0.65rem 1.1rem;
+            margin-bottom: 0.55rem;
+            border-radius: 12px;
+            background: rgba(13, 19, 38, 0.72);
+            border: 1px solid rgba(0, 245, 255, 0.16);
+            border-left: 3px solid #00F5FF;
+            color: #E2E8F0;
+            font-size: 0.94rem;
+            line-height: 1.5;
+        }
+        .tv-advisor-list li strong {
+            color: #FFFFFF;
+        }
+
+        /* Tabla limpia #1 vs #2 */
+        .tv-vs-table {
+            width: 100%;
+            border-collapse: separate;
+            border-spacing: 0;
+            font-size: 0.92rem;
+            margin: 0.6rem 0 0.9rem 0;
+            border-radius: 14px;
+            overflow: hidden;
+            border: 1px solid rgba(0, 245, 255, 0.22);
+            background: rgba(9, 14, 28, 0.75);
+        }
+        .tv-vs-table th {
+            padding: 0.75rem 0.95rem;
+            background: rgba(0, 245, 255, 0.09);
+            color: #00F5FF;
+            font-weight: 700;
+            text-align: left;
+            border-bottom: 1px solid rgba(0, 245, 255, 0.20);
+        }
+        .tv-vs-table td {
+            padding: 0.72rem 0.95rem;
+            border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+            color: #E2E8F0;
+            vertical-align: middle;
+        }
+        .tv-vs-table tr:last-child td {
+            border-bottom: none;
+        }
+        .tv-vs-table td.num, .tv-vs-table th.num {
+            text-align: right;
+            font-variant-numeric: tabular-nums;
+        }
+        .tv-vs-table td.win {
+            color: #00FF9D;
+            font-weight: 700;
+        }
+
+        .tv-tradeoff-note {
+            padding: 0.75rem 0.95rem;
+            border-radius: 12px;
+            background: rgba(168, 85, 247, 0.10);
+            border: 1px solid rgba(168, 85, 247, 0.30);
+            color: #E2E8F0;
+            font-size: 0.91rem;
+            line-height: 1.5;
+            margin-top: 0.5rem;
+        }
+
+        /* Ficha Detallada en Portafolio */
+        .tv-detail-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+            gap: 0.75rem;
+            margin: 1rem 0 0.85rem 0;
+        }
+        .tv-detail-box {
+            background: rgba(13, 19, 38, 0.78);
+            border: 1px solid rgba(0, 245, 255, 0.20);
+            border-radius: 12px;
+            padding: 0.8rem 0.95rem;
+        }
+        .tv-detail-lbl {
+            font-size: 0.74rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: #94A3B8;
+            margin-bottom: 0.25rem;
+        }
+        .tv-detail-val {
+            font-family: 'Space Grotesk', 'Inter', sans-serif;
+            font-size: 1.24rem;
+            font-weight: 800;
+            color: #F8FAFC;
+        }
+
+        /* Estilos Modo Experto y Auditoría Profunda (Dark Glassmorphism) */
+        .verdict-banner {
+            border-radius: 16px;
+            padding: 1.35rem 1.6rem;
+            margin-bottom: 1.2rem;
+            border: 1px solid rgba(0, 245, 255, 0.25);
+            border-left: 8px solid;
+            backdrop-filter: blur(14px);
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
+        }
+        .verdict-go {
+            background: linear-gradient(135deg, rgba(6, 78, 59, 0.52) 0%, rgba(17, 25, 40, 0.86) 100%);
+            border-left-color: #00FF9D;
+            border-color: rgba(0, 255, 157, 0.40);
+            color: #ECFDF5;
+        }
+        .verdict-caution {
+            background: linear-gradient(135deg, rgba(120, 53, 15, 0.48) 0%, rgba(17, 25, 40, 0.86) 100%);
+            border-left-color: #FFB703;
+            border-color: rgba(255, 183, 3, 0.42);
+            color: #FFFBEB;
+        }
+        .verdict-nogo {
+            background: linear-gradient(135deg, rgba(127, 29, 29, 0.50) 0%, rgba(17, 25, 40, 0.86) 100%);
+            border-left-color: #FF4D6D;
+            border-color: rgba(255, 77, 109, 0.44);
+            color: #FEF2F2;
+        }
+        .verdict-title {
+            font-family: 'Space Grotesk', 'Inter', sans-serif;
+            font-size: 1.75rem;
+            font-weight: 800;
+            letter-spacing: 0.02em;
+            margin: 0;
+            line-height: 1.2;
+        }
+        .verdict-subtitle {
+            font-size: 0.95rem;
+            margin-top: 0.35rem;
+            opacity: 0.92;
+        }
+        .verdict-reasons {
+            margin: 0.65rem 0 0 1.2rem;
+            padding: 0;
+            font-size: 0.91rem;
+        }
+        .verdict-reasons li {
+            margin-bottom: 0.25rem;
+        }
+        .kpi-card {
+            background: rgba(17, 25, 40, 0.78);
+            border: 1px solid rgba(0, 245, 255, 0.26);
+            border-radius: 14px;
+            padding: 0.95rem 1.05rem;
+            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+            height: 100%;
+        }
+        .kpi-label {
+            font-size: 0.73rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: #94A3B8;
+            margin-bottom: 0.28rem;
+        }
+        .kpi-value {
+            font-family: 'Space Grotesk', 'Inter', sans-serif;
+            font-size: 1.42rem;
+            font-weight: 800;
+            color: #F8FAFC;
+            line-height: 1.2;
+        }
+        .kpi-subvalue {
+            font-size: 0.85rem;
+            font-weight: 700;
+            color: #00F5FF;
+            margin-top: 0.18rem;
+        }
+        .kpi-delta-pos {
+            font-size: 0.80rem;
+            font-weight: 600;
+            color: #00FF9D;
+            margin-top: 0.3rem;
+        }
+        .kpi-delta-neg {
+            font-size: 0.80rem;
+            font-weight: 600;
+            color: #FF758F;
+            margin-top: 0.3rem;
+        }
+        .kpi-delta-warn {
+            font-size: 0.80rem;
+            font-weight: 600;
+            color: #FFD166;
+            margin-top: 0.3rem;
+        }
+        .kpi-delta-neutral {
+            font-size: 0.80rem;
+            color: #CBD5E1;
+            margin-top: 0.3rem;
+        }
+        .evidence-box {
+            background: rgba(13, 19, 38, 0.82);
+            border-left: 3px solid #00F5FF;
+            padding: 0.5rem 0.78rem;
+            border-radius: 0 8px 8px 0;
+            font-size: 0.83rem;
+            color: #CBD5E1;
+            margin-bottom: 0.85rem;
+        }
+        .bim-badge-ok {
+            display: inline-block;
+            padding: 0.18rem 0.62rem;
+            border-radius: 999px;
+            background: rgba(0, 255, 157, 0.16);
+            border: 1px solid rgba(0, 255, 157, 0.50);
+            color: #00FF9D;
+            font-weight: 700;
+            font-size: 0.78rem;
+        }
+        .bim-badge-warn {
+            display: inline-block;
+            padding: 0.18rem 0.62rem;
+            border-radius: 999px;
+            background: rgba(255, 183, 3, 0.16);
+            border: 1px solid rgba(255, 183, 3, 0.50);
+            color: #FFD166;
+            font-weight: 700;
+            font-size: 0.78rem;
+        }
+        .bim-badge-crit {
+            display: inline-block;
+            padding: 0.18rem 0.62rem;
+            border-radius: 999px;
+            background: rgba(255, 77, 109, 0.18);
+            border: 1px solid rgba(255, 77, 109, 0.52);
+            color: #FF758F;
+            font-weight: 700;
+            font-size: 0.78rem;
+        }
+        .ceiling-box {
+            background: linear-gradient(135deg, rgba(0, 255, 157, 0.12) 0%, rgba(17, 25, 40, 0.88) 100%);
+            border: 1px solid rgba(0, 255, 157, 0.42);
+            border-left: 6px solid #00FF9D;
+            border-radius: 14px;
+            padding: 1rem 1.25rem;
+            margin-top: 0.6rem;
+            color: #ECFDF5;
+        }
+        .ceiling-box-warn {
+            background: linear-gradient(135deg, rgba(255, 183, 3, 0.14) 0%, rgba(17, 25, 40, 0.88) 100%);
+            border: 1px solid rgba(255, 183, 3, 0.45);
+            border-left: 6px solid #FFB703;
+            border-radius: 14px;
+            padding: 1rem 1.25rem;
+            margin-top: 0.6rem;
+            color: #FFFBEB;
+        }
+        .ceiling-title {
+            font-size: 0.82rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            margin-bottom: 0.25rem;
+        }
+        .ceiling-price {
+            font-family: 'Space Grotesk', 'Inter', sans-serif;
+            font-size: 1.75rem;
+            font-weight: 800;
+            line-height: 1.2;
+        }
+        .ceiling-detail {
+            font-size: 0.88rem;
+            margin-top: 0.3rem;
+            color: #E2E8F0;
+        }
+        .tv-upload-header {
+            text-align: center;
+            margin-bottom: 1.2rem;
+        }
+        .tv-upload-title {
+            font-family: 'Space Grotesk', 'Inter', sans-serif;
+            font-size: 1.65rem;
+            font-weight: 800;
+            color: #FFFFFF;
+            margin: 0 0 0.35rem 0;
+        }
+        .tv-upload-sub {
+            font-size: 0.96rem;
+            color: #94A3B8;
+            margin: 0;
+        }
+        </style>
+        """
+    ),
     unsafe_allow_html=True,
 )
+
+
+def render_hero_banner() -> None:
+    """Renderiza el banner visual PropTech Futurista de Terravision con SVG vectorial embebido."""
+    hero_html = _clean_html(
+        """
+        <div class="tv-hero">
+            <div class="tv-hero-svg-wrap" aria-hidden="true">
+                <svg viewBox="0 0 1200 260" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
+                    <defs>
+                        <linearGradient id="tvSky" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" stop-color="#070B14"/>
+                            <stop offset="55%" stop-color="#0D1326"/>
+                            <stop offset="100%" stop-color="#1B1136"/>
+                        </linearGradient>
+                        <radialGradient id="tvGlowCyan" cx="76%" cy="32%" r="36%">
+                            <stop offset="0%" stop-color="#00F5FF" stop-opacity="0.34"/>
+                            <stop offset="60%" stop-color="#00F5FF" stop-opacity="0.07"/>
+                            <stop offset="100%" stop-color="#00F5FF" stop-opacity="0"/>
+                        </radialGradient>
+                        <radialGradient id="tvGlowViolet" cx="92%" cy="65%" r="34%">
+                            <stop offset="0%" stop-color="#A855F7" stop-opacity="0.36"/>
+                            <stop offset="65%" stop-color="#9D4EDD" stop-opacity="0.08"/>
+                            <stop offset="100%" stop-color="#9D4EDD" stop-opacity="0"/>
+                        </radialGradient>
+                        <linearGradient id="tvGridFade" x1="0%" y1="0%" x2="0%" y2="100%">
+                            <stop offset="0%" stop-color="#00F5FF" stop-opacity="0.42"/>
+                            <stop offset="100%" stop-color="#9D4EDD" stop-opacity="0.06"/>
+                        </linearGradient>
+                        <linearGradient id="tvTowerGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                            <stop offset="0%" stop-color="#172544"/>
+                            <stop offset="100%" stop-color="#090F1E"/>
+                        </linearGradient>
+                        <linearGradient id="tvDataCenterGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" stop-color="#13223F"/>
+                            <stop offset="100%" stop-color="#0B1328"/>
+                        </linearGradient>
+                        <linearGradient id="tvArcGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                            <stop offset="0%" stop-color="#00F5FF" stop-opacity="0.1"/>
+                            <stop offset="50%" stop-color="#00F5FF" stop-opacity="0.9"/>
+                            <stop offset="100%" stop-color="#00FF9D" stop-opacity="0.85"/>
+                        </linearGradient>
+                    </defs>
+
+                    <!-- Fondo atmosférico -->
+                    <rect width="1200" height="260" fill="url(#tvSky)"/>
+                    <rect width="1200" height="260" fill="url(#tvGlowCyan)"/>
+                    <rect width="1200" height="260" fill="url(#tvGlowViolet)"/>
+
+                    <!-- Horizonte neón y grilla de datos en perspectiva -->
+                    <line x1="0" y1="196" x2="1200" y2="196" stroke="#00F5FF" stroke-opacity="0.35" stroke-width="1.2"/>
+                    <g stroke="url(#tvGridFade)" stroke-width="0.9" opacity="0.72">
+                        <line x1="0" y1="208" x2="1200" y2="208"/>
+                        <line x1="0" y1="223" x2="1200" y2="223"/>
+                        <line x1="0" y1="242" x2="1200" y2="242"/>
+                        <line x1="180" y1="196" x2="40" y2="260"/>
+                        <line x1="340" y1="196" x2="220" y2="260"/>
+                        <line x1="500" y1="196" x2="420" y2="260"/>
+                        <line x1="650" y1="196" x2="620" y2="260"/>
+                        <line x1="790" y1="196" x2="820" y2="260"/>
+                        <line x1="920" y1="196" x2="1010" y2="260"/>
+                        <line x1="1040" y1="196" x2="1175" y2="260"/>
+                    </g>
+
+                    <!-- Silueta de ciudad inteligente y campus PropTech -->
+                    <g opacity="0.92">
+                        <!-- Torre izquierda secundaria -->
+                        <rect x="618" y="102" width="44" height="94" fill="url(#tvTowerGrad)" stroke="#00F5FF" stroke-opacity="0.32" stroke-width="1"/>
+                        <line x1="628" y1="112" x2="652" y2="112" stroke="#00F5FF" stroke-opacity="0.55" stroke-width="1.5"/>
+                        <line x1="628" y1="124" x2="652" y2="124" stroke="#00F5FF" stroke-opacity="0.38" stroke-width="1.5"/>
+                        <line x1="628" y1="136" x2="652" y2="136" stroke="#A855F7" stroke-opacity="0.52" stroke-width="1.5"/>
+                        <line x1="628" y1="148" x2="652" y2="148" stroke="#00F5FF" stroke-opacity="0.32" stroke-width="1.5"/>
+
+                        <!-- Complejo Data Center Modular (centro-derecha) -->
+                        <rect x="680" y="122" width="128" height="74" rx="4" fill="url(#tvDataCenterGrad)" stroke="#00F5FF" stroke-opacity="0.58" stroke-width="1.3"/>
+                        <rect x="692" y="134" width="30" height="48" rx="2" fill="#070E1F" stroke="#00F5FF" stroke-opacity="0.38"/>
+                        <rect x="729" y="134" width="30" height="48" rx="2" fill="#070E1F" stroke="#00F5FF" stroke-opacity="0.38"/>
+                        <rect x="766" y="134" width="30" height="48" rx="2" fill="#070E1F" stroke="#A855F7" stroke-opacity="0.48"/>
+                        <!-- LEDs de servidores en verde y cian neón -->
+                        <line x1="697" y1="143" x2="717" y2="143" stroke="#00FF9D" stroke-width="2.2"/>
+                        <line x1="697" y1="152" x2="717" y2="152" stroke="#00F5FF" stroke-width="2.2"/>
+                        <line x1="697" y1="161" x2="713" y2="161" stroke="#00FF9D" stroke-width="2.2"/>
+                        <line x1="697" y1="170" x2="717" y2="170" stroke="#00F5FF" stroke-width="2.2"/>
+                        <line x1="734" y1="143" x2="754" y2="143" stroke="#00F5FF" stroke-width="2.2"/>
+                        <line x1="734" y1="152" x2="750" y2="152" stroke="#00FF9D" stroke-width="2.2"/>
+                        <line x1="734" y1="161" x2="754" y2="161" stroke="#00F5FF" stroke-width="2.2"/>
+                        <line x1="734" y1="170" x2="754" y2="170" stroke="#A855F7" stroke-width="2.2"/>
+                        <line x1="771" y1="143" x2="791" y2="143" stroke="#A855F7" stroke-width="2.2"/>
+                        <line x1="771" y1="152" x2="791" y2="152" stroke="#00FF9D" stroke-width="2.2"/>
+                        <line x1="771" y1="161" x2="787" y2="161" stroke="#00F5FF" stroke-width="2.2"/>
+                        <line x1="771" y1="170" x2="791" y2="170" stroke="#00FF9D" stroke-width="2.2"/>
+
+                        <!-- Rascacielos insignia Terravision con exoesqueleto futurista -->
+                        <polygon points="834,196 834,54 868,36 902,54 902,196" fill="url(#tvTowerGrad)" stroke="#00F5FF" stroke-opacity="0.72" stroke-width="1.4"/>
+                        <line x1="868" y1="16" x2="868" y2="196" stroke="#00F5FF" stroke-opacity="0.65" stroke-width="1.4"/>
+                        <line x1="834" y1="78" x2="902" y2="78" stroke="#00F5FF" stroke-opacity="0.34"/>
+                        <line x1="834" y1="106" x2="902" y2="106" stroke="#00F5FF" stroke-opacity="0.34"/>
+                        <line x1="834" y1="134" x2="902" y2="134" stroke="#A855F7" stroke-opacity="0.45"/>
+                        <line x1="834" y1="162" x2="902" y2="162" stroke="#00F5FF" stroke-opacity="0.34"/>
+                        <line x1="834" y1="78" x2="902" y2="134" stroke="#00F5FF" stroke-opacity="0.24"/>
+                        <line x1="902" y1="78" x2="834" y2="134" stroke="#A855F7" stroke-opacity="0.28"/>
+                        <circle cx="868" cy="16" r="3.5" fill="#00FF9D"/>
+
+                        <!-- Torre arquitectónica violeta/cian -->
+                        <rect x="922" y="76" width="58" height="120" rx="2" fill="url(#tvTowerGrad)" stroke="#A855F7" stroke-opacity="0.62" stroke-width="1.3"/>
+                        <rect x="932" y="88" width="38" height="4" fill="#00F5FF" opacity="0.75"/>
+                        <rect x="932" y="102" width="28" height="3" fill="#A855F7" opacity="0.75"/>
+                        <rect x="932" y="116" width="38" height="3" fill="#00F5FF" opacity="0.55"/>
+                        <rect x="932" y="130" width="34" height="3" fill="#00FF9D" opacity="0.65"/>
+                        <rect x="932" y="144" width="38" height="3" fill="#00F5FF" opacity="0.45"/>
+                        <rect x="932" y="158" width="24" height="3" fill="#A855F7" opacity="0.65"/>
+
+                        <!-- Hub logístico & solar inteligente derecha -->
+                        <polygon points="1000,196 1000,136 1054,116 1138,136 1138,196" fill="url(#tvDataCenterGrad)" stroke="#00F5FF" stroke-opacity="0.46" stroke-width="1.2"/>
+                        <line x1="1014" y1="152" x2="1124" y2="152" stroke="#00F5FF" stroke-opacity="0.52" stroke-width="2"/>
+                        <line x1="1014" y1="168" x2="1124" y2="168" stroke="#00FF9D" stroke-opacity="0.42" stroke-width="2"/>
+                        <line x1="1054" y1="116" x2="1054" y2="196" stroke="#A855F7" stroke-opacity="0.38"/>
+                    </g>
+
+                    <!-- Red inteligente / arcos de fibra óptica y nodos de telemetría -->
+                    <path d="M 550 175 Q 705 56 868 42 T 1140 120" fill="none" stroke="url(#tvArcGrad)" stroke-width="2" stroke-dasharray="6 5"/>
+                    <path d="M 620 112 Q 775 18 952 78 T 1175 154" fill="none" stroke="#A855F7" stroke-opacity="0.62" stroke-width="1.5"/>
+
+                    <g>
+                        <circle cx="640" cy="102" r="4.5" fill="#00F5FF"/>
+                        <circle cx="640" cy="102" r="10" fill="#00F5FF" fill-opacity="0.18"/>
+                        <circle cx="744" cy="122" r="5" fill="#00FF9D"/>
+                        <circle cx="744" cy="122" r="12" fill="#00FF9D" fill-opacity="0.18"/>
+                        <circle cx="868" cy="38" r="5.5" fill="#00F5FF"/>
+                        <circle cx="868" cy="38" r="14" fill="#00F5FF" fill-opacity="0.20"/>
+                        <circle cx="951" cy="76" r="4.5" fill="#A855F7"/>
+                        <circle cx="951" cy="76" r="11" fill="#A855F7" fill-opacity="0.22"/>
+                        <circle cx="1054" cy="116" r="4.5" fill="#00FF9D"/>
+                        <circle cx="1054" cy="116" r="10" fill="#00FF9D" fill-opacity="0.18"/>
+                    </g>
+                </svg>
+            </div>
+            <div class="tv-hero-scrim" aria-hidden="true"></div>
+            <div class="tv-hero-content">
+                <div class="tv-hero-kicker">⚡ PROPTECH INTELLIGENCE • SMART INFRASTRUCTURE</div>
+                <div class="tv-hero-title">Terravision</div>
+                <p class="tv-hero-sub">
+                    Tu copiloto financiero para detectar, evaluar y elegir la mejor inversión inmobiliaria
+                    en segundos — con claridad total y respaldo en la nube.
+                </p>
+                <div class="tv-hero-chips">
+                    <span class="tv-hero-chip">🧠 Score CFO Automático</span>
+                    <span class="tv-hero-chip">🌍 USA · Colombia · España · Italia</span>
+                    <span class="tv-hero-chip">🏗️ 4 Verticales Estratégicas</span>
+                </div>
+            </div>
+        </div>
+        """
+    )
+    st.markdown(hero_html, unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------------------
@@ -2089,115 +2740,6 @@ def ingest_uploaded_expedientes(
     return len(saved_names), saved_names, warnings
 
 
-def render_cloud_upload_panel(scope: str) -> None:
-    """Formulario limpio para subir expedientes PDF/CSV/JSON directamente desde el navegador hacia Supabase."""
-    with st.container(border=True):
-        st.markdown("#### ☁️ Subir expediente PDF/CSV directo a Supabase")
-        st.caption(
-            "Carga fichas/dossiers en **PDF**, listados o comparables en **CSV**, o archivos **JSON**. "
-            "Se procesan y registran al instante en el Ranking Proactivo."
-        )
-        with st.form(f"cloud_upload_form_{scope}", clear_on_submit=True):
-            up_files = st.file_uploader(
-                "Archivo(s) de expediente (PDF / CSV / JSON)",
-                type=["pdf", "csv", "json"],
-                accept_multiple_files=True,
-                key=f"cloud_uploader_files_{scope}",
-            )
-            if scope == "sidebar":
-                up_pais = st.selectbox(
-                    "País",
-                    options=["Auto-detectar"] + PAISES_VALIDOS,
-                    index=0,
-                    format_func=lambda p: p if p == "Auto-detectar" else PAIS_DISPLAY.get(p, p),
-                    key=f"cloud_up_pais_{scope}",
-                )
-                up_vertical = st.selectbox(
-                    "Vertical",
-                    options=["Auto-detectar"] + VERTICALES_OPCIONES,
-                    index=0,
-                    format_func=lambda v: v if v == "Auto-detectar" else VERTICAL_DISPLAY.get(v, v),
-                    key=f"cloud_up_vertical_{scope}",
-                )
-                up_nombre = st.text_input(
-                    "Nombre del lote (opcional)",
-                    value="",
-                    placeholder="Vacío = extraer del archivo",
-                    key=f"cloud_up_nombre_{scope}",
-                )
-                up_asking = st.number_input(
-                    "Asking Price USD (opcional)",
-                    min_value=0.0,
-                    max_value=50_000_000.0,
-                    value=0.0,
-                    step=5_000.0,
-                    format="%.0f",
-                    key=f"cloud_up_asking_{scope}",
-                    help="0 = detectar automáticamente desde el PDF/CSV.",
-                )
-            else:
-                c1, c2 = st.columns(2)
-                with c1:
-                    up_pais = st.selectbox(
-                        "País",
-                        options=["Auto-detectar"] + PAISES_VALIDOS,
-                        index=0,
-                        format_func=lambda p: p if p == "Auto-detectar" else PAIS_DISPLAY.get(p, p),
-                        key=f"cloud_up_pais_{scope}",
-                    )
-                with c2:
-                    up_vertical = st.selectbox(
-                        "Vertical",
-                        options=["Auto-detectar"] + VERTICALES_OPCIONES,
-                        index=0,
-                        format_func=lambda v: v if v == "Auto-detectar" else VERTICAL_DISPLAY.get(v, v),
-                        key=f"cloud_up_vertical_{scope}",
-                    )
-                c3, c4 = st.columns([1.6, 1.0])
-                with c3:
-                    up_nombre = st.text_input(
-                        "Nombre del lote (opcional)",
-                        value="",
-                        placeholder="Déjalo vacío para extraerlo del archivo",
-                        key=f"cloud_up_nombre_{scope}",
-                    )
-                with c4:
-                    up_asking = st.number_input(
-                        "Asking Price USD (opcional)",
-                        min_value=0.0,
-                        max_value=50_000_000.0,
-                        value=0.0,
-                        step=5_000.0,
-                        format="%.0f",
-                        key=f"cloud_up_asking_{scope}",
-                        help="0 = detectar automáticamente desde el PDF/CSV.",
-                    )
-
-            submitted = st.form_submit_button(
-                "☁️ Procesar y guardar en Supabase",
-                type="primary",
-                width="stretch",
-            )
-            if submitted:
-                if not up_files:
-                    st.warning("Selecciona al menos un archivo PDF, CSV o JSON antes de cargar.")
-                else:
-                    n_saved, names, warns = ingest_uploaded_expedientes(
-                        uploaded_files=list(up_files),
-                        pais_override=str(up_pais),
-                        vertical_override=str(up_vertical),
-                        nombre_override=str(up_nombre),
-                        asking_override=float(up_asking),
-                    )
-                    st.session_state["_cloud_upload_feedback"] = {
-                        "count": n_saved,
-                        "names": names,
-                        "warnings": warns,
-                    }
-                    st.session_state[f"_show_cloud_upload_{scope}"] = False
-                    st.rerun()
-
-
 # ---------------------------------------------------------------------------
 # Módulo 🧠 Asesor Financiero (Score CFO: ROE 40%, ROI 30%, Velocidad 30%, GO)
 # ---------------------------------------------------------------------------
@@ -2296,565 +2838,523 @@ def compute_cfo_ranking(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def render_cfo_advisor(all_opps_df: pd.DataFrame) -> pd.DataFrame:
-    """Renderiza el bloque 🧠 Asesor Financiero debajo de los KPIs principales en Ranking Proactivo."""
-    st.markdown("### 🧠 Asesor Financiero (Score CFO)")
-    st.caption(
-        "Ponderación ejecutiva: **ROE 40%** • **ROI 30%** • **Velocidad/Tiempo 30%** "
-        "• **Prioridad estricta a veredicto 🟢 GO**."
-    )
+# ---------------------------------------------------------------------------
+# Helpers de UI ejecutiva (Badges, Sidebar limpio y 3 Pestañas principales)
+# ---------------------------------------------------------------------------
+def _verdict_badge_html(veredicto: str) -> str:
+    v = str(veredicto).upper().strip()
+    if v == "GO":
+        return '<span class="tv-badge tv-badge-go">🟢 GO</span>'
+    if v in ("REVISAR", "PRECAUCIÓN"):
+        return f'<span class="tv-badge tv-badge-rev">🟡 {html.escape(v)}</span>'
+    return f'<span class="tv-badge tv-badge-nogo">🔴 {html.escape(v or "NO-GO")}</span>'
 
-    if all_opps_df.empty:
-        st.info(
-            "Carga un expediente PDF/CSV o sincroniza lotes para activar el análisis comparativo del Asesor Financiero."
+
+def render_clean_sidebar(all_opps_df: pd.DataFrame) -> None:
+    """Sidebar minimalista PropTech: marca Terravision, estado nube, resumen breve y botón refrescar."""
+    total_count = len(all_opps_df)
+    go_count = int((all_opps_df["veredicto"] == "GO").sum()) if total_count else 0
+    sb_status = get_backend_status()
+    is_cloud_db = sb_status.get("mode") == "Supabase"
+
+    with st.sidebar:
+        st.markdown(
+            _clean_html(
+                """
+                <div class="tv-sb-brand">
+                    <div class="tv-sb-logo-row">
+                        <svg width="34" height="34" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+                            <rect x="1.5" y="1.5" width="33" height="33" rx="9" fill="#0B1328" stroke="#00F5FF" stroke-opacity="0.65" stroke-width="1.5"/>
+                            <path d="M9 24L18 9L27 24H22.2L18 16.8L13.8 24H9Z" fill="url(#sbLogoGrad)"/>
+                            <circle cx="18" cy="24.5" r="2.6" fill="#00FF9D"/>
+                            <defs>
+                                <linearGradient id="sbLogoGrad" x1="9" y1="9" x2="27" y2="24" gradientUnits="userSpaceOnUse">
+                                    <stop stop-color="#00F5FF"/>
+                                    <stop offset="1" stop-color="#A855F7"/>
+                                </linearGradient>
+                            </defs>
+                        </svg>
+                        <div>
+                            <div class="tv-sb-title">TERRAVISION</div>
+                            <div class="tv-sb-sub">PropTech Investment Radar</div>
+                        </div>
+                    </div>
+                </div>
+                """
+            ),
+            unsafe_allow_html=True,
         )
-        return all_opps_df
 
-    cfo_df = compute_cfo_ranking(all_opps_df)
-    badge_map = {"GO": "🟢 GO", "REVISAR": "🟡 REVISAR", "NO-GO": "🔴 NO-GO"}
+        status_cls = "tv-status-pill" if is_cloud_db else "tv-status-pill tv-status-pill-local"
+        status_txt = "🟢 Conectado a la Nube" if is_cloud_db else "🟡 Respaldo Local (SQLite)"
+        st.markdown(
+            _clean_html(
+                f"""
+                <div class="{status_cls}">
+                    <span>{status_txt}</span>
+                </div>
+                <div class="tv-sb-stats">
+                    <div class="tv-sb-stat-box">
+                        <div class="tv-sb-stat-lbl">Total lotes</div>
+                        <div class="tv-sb-stat-val">{total_count}</div>
+                    </div>
+                    <div class="tv-sb-stat-box tv-sb-stat-box-go">
+                        <div class="tv-sb-stat-lbl">Total GO</div>
+                        <div class="tv-sb-stat-val tv-sb-stat-val-go">{go_count}</div>
+                    </div>
+                </div>
+                """
+            ),
+            unsafe_allow_html=True,
+        )
+
+        if st.button("🔄 Refrescar datos", width="stretch", key="sidebar_refresh_data_btn"):
+            migrate_pipeline_csv_if_needed()
+            drive_dir = "" if CLOUD_MODE else str(st.session_state.get("drive_sync_folder_input", DEFAULT_DRIVE_DIR))
+            st.session_state["_last_sync_summary"] = sync_expedientes(drive_dir)
+            st.rerun()
+
+
+# ---------------------------------------------------------------------------
+# Pestaña 1: 🏆 Mejor Inversión (Vista Ejecutiva y Humana)
+# ---------------------------------------------------------------------------
+def render_best_investment_tab(all_opps_df: pd.DataFrame, cfo_df: pd.DataFrame) -> None:
+    if cfo_df.empty:
+        st.markdown(
+            _clean_html(
+                """
+                <div class="tv-glass" style="text-align:center;padding:2.4rem 1.8rem;">
+                    <div style="font-size:2.2rem;margin-bottom:0.5rem;">🚀</div>
+                    <div class="tv-winner-name" style="font-size:1.5rem;">Tu radar de inversiones está listo</div>
+                    <p class="tv-winner-summary" style="max-width:560px;margin:0.4rem auto 0 auto;">
+                        Todavía no tienes proyectos registrados en la nube. Ve a la pestaña
+                        <strong>➕ Subir Nuevo Lote</strong> para cargar tu primer archivo PDF, CSV o JSON
+                        y ver aquí tu mejor oportunidad al instante.
+                    </p>
+                </div>
+                """
+            ),
+            unsafe_allow_html=True,
+        )
+        return
 
     top1 = cfo_df.iloc[0]
+    top1_verd = str(top1["veredicto"])
+    top1_name = str(top1["nombre_lote"])
+    top1_pais = PAIS_DISPLAY.get(str(top1["pais"]), str(top1["pais"]))
+    top1_vert = VERTICAL_DISPLAY.get(str(top1["vertical"]), str(top1["vertical"]))
+    top1_score = float(top1["score_cfo"])
+    top1_cap = float(top1["capital_requerido"])
+    top1_asking = float(top1["asking_price"])
+    top1_roi = float(top1["cfo_roi"])
+    top1_roe = float(top1["cfo_roe"])
+    top1_cycle = float(top1["cfo_cycle_months"])
+    top1_dom = float(top1["cfo_dom_eff"])
+    top1_dom_est = bool(top1["cfo_dom_is_est"])
+
     avg_score = float(cfo_df["score_cfo"].mean())
     avg_roe = float(cfo_df["cfo_roe"].mean())
     avg_roi = float(cfo_df["cfo_roi"].mean())
     avg_cycle = float(cfo_df["cfo_cycle_months"].mean())
 
-    d_score = float(top1["score_cfo"]) - avg_score
-    d_roe = float(top1["cfo_roe"]) - avg_roe
-    d_roi = float(top1["cfo_roi"]) - avg_roi
-    d_cycle = avg_cycle - float(top1["cfo_cycle_months"])  # positivo = más rápido que el promedio
+    d_roe = top1_roe - avg_roe
+    d_roi = top1_roi - avg_roi
+    d_cycle = avg_cycle - top1_cycle  # >0 => más rápido que el promedio
 
-    top1_verd = str(top1["veredicto"])
     winner_cls = {
-        "GO": "cfo-winner-go",
-        "REVISAR": "cfo-winner-rev",
-        "NO-GO": "cfo-winner-nogo",
-    }.get(top1_verd, "cfo-winner-rev")
+        "GO": "tv-glass-winner-go",
+        "REVISAR": "tv-glass-winner-rev",
+        "NO-GO": "tv-glass-winner-nogo",
+    }.get(top1_verd, "tv-glass-winner-rev")
 
-    # Motivos claros frente al promedio del portafolio
-    why_bullets: List[str] = []
     if top1_verd == "GO":
-        why_bullets.append(
-            "<strong>Prioridad GO confirmada:</strong> cumple criterios de viabilidad sin penalización por riesgo técnico o de verificación."
+        human_takeaway = (
+            f"Es la oportunidad #1 de tu portafolio ({top1_score:.1f}/100): cuenta con luz verde operativa (GO), "
+            f"combina una rentabilidad proyectada de {top1_roi:.1f}% (con {top1_roe:.1f}% sobre tu capital propio) "
+            f"y recupera tu inversión en aproximadamente {top1_cycle:.1f} meses."
         )
     else:
-        why_bullets.append(
-            f"<strong>Líder actual sin lotes GO activos:</strong> encabeza el portafolio en estado <strong>{html.escape(top1_verd)}</strong> (se recomienda completar auditoría para llevarlo a GO)."
+        human_takeaway = (
+            f"Encabeza actualmente tu portafolio ({top1_score:.1f}/100), aunque figura en estado {top1_verd}. "
+            f"Conviene validar los detalles pendientes antes de cerrar la compra para pasarla a luz verde (GO)."
         )
 
-    if len(cfo_df) > 1:
-        why_bullets.append(
-            f"<strong>ROE estimado (40%):</strong> {float(top1['cfo_roe']):.1f}% vs. promedio de {avg_roe:.1f}% "
-            f"(<strong>{d_roe:+.1f} pp</strong> de eficiencia sobre capital propio)."
-        )
-        why_bullets.append(
-            f"<strong>Net ROI (30%):</strong> {float(top1['cfo_roi']):.1f}% vs. promedio de {avg_roi:.1f}% "
-            f"(<strong>{d_roi:+.1f} pp</strong> de margen neto)."
-        )
-        speed_txt = (
-            f"<strong>{abs(d_cycle):.1f} meses más rápido</strong> que el promedio ({avg_cycle:.1f}m)"
-            if d_cycle >= 0.05
-            else (
-                f"<strong>{abs(d_cycle):.1f} meses más lento</strong> que el promedio ({avg_cycle:.1f}m), compensado por su rentabilidad"
-                if d_cycle <= -0.05
-                else f"en línea con el promedio del portafolio ({avg_cycle:.1f}m)"
-            )
-        )
-        dom1_txt = (
-            f"~{float(top1['cfo_dom_eff']):.0f} d (est.)"
-            if bool(top1["cfo_dom_is_est"])
-            else f"{float(top1['cfo_dom_eff']):.0f} d"
-        )
-        why_bullets.append(
-            f"<strong>Velocidad de capital (30%):</strong> ciclo estimado de {float(top1['cfo_cycle_months']):.1f} meses "
-            f"(DOM {dom1_txt}), {speed_txt}."
-        )
-    else:
-        why_bullets.append(
-            f"<strong>Desglose de Score:</strong> ROE {float(top1['cfo_roe']):.1f}% ({float(top1['cfo_roe_score']):.0f}/100) • "
-            f"ROI {float(top1['cfo_roi']):.1f}% ({float(top1['cfo_roi_score']):.0f}/100) • "
-            f"Ciclo {float(top1['cfo_cycle_months']):.1f}m ({float(top1['cfo_speed_score']):.0f}/100)."
-        )
-
-    why_html = "".join(f"<li>{b}</li>" for b in why_bullets)
-    dom1_short = (
-        f"~{float(top1['cfo_dom_eff']):.0f}d"
-        if bool(top1["cfo_dom_is_est"])
-        else f"{float(top1['cfo_dom_eff']):.0f}d"
+    # Tarjeta principal de la Oportunidad #1
+    st.markdown(
+        _clean_html(
+            f"""
+            <div class="tv-glass {winner_cls}">
+                <div class="tv-pill-row">
+                    <span class="tv-badge tv-badge-score">🏆 Oportunidad #1 • Score CFO {top1_score:.1f} / 100</span>
+                    {_verdict_badge_html(top1_verd)}
+                    <span class="tv-badge tv-badge-meta">🌍 {html.escape(top1_pais)}</span>
+                    <span class="tv-badge tv-badge-meta">🏗️ {html.escape(top1_vert)}</span>
+                </div>
+                <div class="tv-winner-name">{html.escape(top1_name)}</div>
+                <p class="tv-winner-summary">{html.escape(human_takeaway)}</p>
+            </div>
+            """
+        ),
+        unsafe_allow_html=True,
     )
 
-    col_w, col_t = st.columns([1.3, 1.0], gap="medium")
-    with col_w:
+    # 3 Métricas Grandes con Acentos Neón
+    dom_note = f"~{top1_dom:.0f} días estimados de venta" if top1_dom_est else f"{top1_dom:.0f} días promedio de venta"
+    cap_sub = (
+        f"Precio del terreno: ${top1_asking:,.0f} USD • Modelo: {html.escape(str(top1.get('modelo_financiero') or 'Estándar'))}"
+        if top1_asking > 0
+        else f"Modelo financiero: {html.escape(str(top1.get('modelo_financiero') or 'Estándar'))}"
+    )
+    ret_delta_txt = (
+        f"Retorno sobre tu capital (ROE): <strong>{top1_roe:.1f}%</strong> ({d_roe:+.1f} pp vs promedio)"
+        if len(cfo_df) > 1
+        else f"Retorno sobre tu capital propio (ROE): <strong>{top1_roe:.1f}%</strong>"
+    )
+    time_delta_txt = (
+        f"Incluye obra + {dom_note} • {abs(d_cycle):.1f} meses más rápido que el promedio"
+        if len(cfo_df) > 1 and d_cycle >= 0.1
+        else f"Incluye obra + {dom_note}"
+    )
+
+    mc1, mc2, mc3 = st.columns(3, gap="medium")
+    with mc1:
         st.markdown(
-            f"""
-            <div class="cfo-card {winner_cls}">
-                <div class="cfo-kicker">🏆 Oportunidad #1 Recomendada por el CFO</div>
-                <div class="cfo-name">{html.escape(str(top1['nombre_lote']))}</div>
-                <div>
-                    <span class="cfo-score-badge">Score CFO: {float(top1['score_cfo']):.1f} / 100</span>
-                    <span class="cfo-meta-pill">{badge_map.get(top1_verd, top1_verd)}</span>
-                    <span class="cfo-meta-pill">{html.escape(PAIS_DISPLAY.get(str(top1['pais']), str(top1['pais'])))}</span>
-                    <span class="cfo-meta-pill">{html.escape(VERTICAL_DISPLAY.get(str(top1['vertical']), str(top1['vertical'])))}</span>
+            _clean_html(
+                f"""
+                <div class="tv-big-metric tv-big-metric-cyan">
+                    <div class="tv-big-lbl">💵 Capital Necesario</div>
+                    <div class="tv-big-val tv-big-val-cyan">${top1_cap:,.0f}</div>
+                    <div class="tv-big-sub">{cap_sub}</div>
                 </div>
-                <div class="cfo-mini-grid">
-                    <div class="cfo-mini-box">
-                        <div class="cfo-mini-lbl">ROE Est. (40%)</div>
-                        <div class="cfo-mini-val">{float(top1['cfo_roe']):.1f}%</div>
-                        <div class="cfo-mini-sub">{d_roe:+.1f} pp vs prom</div>
-                    </div>
-                    <div class="cfo-mini-box">
-                        <div class="cfo-mini-lbl">Net ROI (30%)</div>
-                        <div class="cfo-mini-val">{float(top1['cfo_roi']):.1f}%</div>
-                        <div class="cfo-mini-sub">{d_roi:+.1f} pp vs prom</div>
-                    </div>
-                    <div class="cfo-mini-box">
-                        <div class="cfo-mini-lbl">Ciclo / DOM (30%)</div>
-                        <div class="cfo-mini-val">{float(top1['cfo_cycle_months']):.1f} m</div>
-                        <div class="cfo-mini-sub">DOM {dom1_short} • prom {avg_cycle:.1f}m</div>
-                    </div>
-                    <div class="cfo-mini-box">
-                        <div class="cfo-mini-lbl">Capital Req.</div>
-                        <div class="cfo-mini-val">${float(top1['capital_requerido']):,.0f}</div>
-                        <div class="cfo-mini-sub">Score {d_score:+.1f} vs prom</div>
-                    </div>
+                """
+            ),
+            unsafe_allow_html=True,
+        )
+    with mc2:
+        st.markdown(
+            _clean_html(
+                f"""
+                <div class="tv-big-metric tv-big-metric-green">
+                    <div class="tv-big-lbl">📈 Rentabilidad Estimada (ROI / ROE)</div>
+                    <div class="tv-big-val tv-big-val-green">{top1_roi:.1f}% ROI</div>
+                    <div class="tv-big-sub">{ret_delta_txt}</div>
                 </div>
-                <div style="font-size:0.84rem;font-weight:800;margin-top:0.2rem;">¿Por qué lidera frente al promedio del portafolio ({avg_score:.1f} pts)?</div>
-                <ul class="cfo-bullets">{why_html}</ul>
-            </div>
-            """,
+                """
+            ),
+            unsafe_allow_html=True,
+        )
+    with mc3:
+        st.markdown(
+            _clean_html(
+                f"""
+                <div class="tv-big-metric tv-big-metric-violet">
+                    <div class="tv-big-lbl">⏱️ Tiempo Estimado</div>
+                    <div class="tv-big-val tv-big-val-violet">{top1_cycle:.1f} meses</div>
+                    <div class="tv-big-sub">{html.escape(time_delta_txt)}</div>
+                </div>
+                """
+            ),
             unsafe_allow_html=True,
         )
 
-    with col_t:
+    st.markdown("<div style='height: 0.9rem;'></div>", unsafe_allow_html=True)
+
+    # Explicación clara del Asesor Financiero
+    advisor_points: List[str] = []
+    if top1_verd == "GO":
+        advisor_points.append(
+            "<strong>Seguridad operativa (Luz verde GO):</strong> Este proyecto aprueba los controles clave de viabilidad, por eso tiene prioridad sobre opciones que aún requieren revisión."
+        )
+    else:
+        advisor_points.append(
+            f"<strong>Estado actual ({html.escape(top1_verd)}):</strong> Hoy no hay lotes con luz verde GO en el portafolio; este lidera el puntaje y es el mejor candidato para revisar primero."
+        )
+
+    if len(cfo_df) > 1:
+        advisor_points.append(
+            f"<strong>Tu dinero rinde más (ROE {top1_roe:.1f}%):</strong> Supera en <strong>{d_roe:+.1f} puntos</strong> el promedio del portafolio ({avg_roe:.1f}%), maximizando la ganancia por cada dólar propio invertido."
+        )
+        advisor_points.append(
+            f"<strong>Margen sólido del proyecto (ROI {top1_roi:.1f}%):</strong> Frente a un promedio general de {avg_roi:.1f}% ({d_roi:+.1f} puntos), deja un colchón saludable ante imprevistos."
+        )
+        if d_cycle >= 0.1:
+            speed_phrase = f"recuperas tu capital <strong>{abs(d_cycle):.1f} meses antes</strong> que el promedio ({avg_cycle:.1f} meses)"
+        elif d_cycle <= -0.1:
+            speed_phrase = f"toma <strong>{abs(d_cycle):.1f} meses más</strong> que el promedio ({avg_cycle:.1f} meses), pero su mayor rentabilidad compensa la espera"
+        else:
+            speed_phrase = f"se mantiene en línea con el tiempo promedio del portafolio ({avg_cycle:.1f} meses)"
+        advisor_points.append(
+            f"<strong>Velocidad de retorno ({top1_cycle:.1f} meses):</strong> Con un ciclo completo de construcción y venta, {speed_phrase}."
+        )
+    else:
+        advisor_points.append(
+            f"<strong>Balance financiero completo:</strong> El Score CFO ({top1_score:.1f}/100) pondera 40% retorno sobre tu capital propio (ROE {top1_roe:.1f}%), 30% rentabilidad neta (ROI {top1_roi:.1f}%) y 30% velocidad de retorno ({top1_cycle:.1f} meses)."
+        )
+
+    advisor_li = "".join(f"<li>{pt}</li>" for pt in advisor_points)
+
+    col_adv, col_cmp = st.columns([1.05, 1.15], gap="large")
+    with col_adv:
+        st.markdown(
+            _clean_html(
+                f"""
+                <div class="tv-glass">
+                    <div class="tv-section-heading">🧠 Explicación del Asesor Financiero</div>
+                    <p style="font-size:0.88rem;color:#94A3B8;margin:0 0 0.75rem 0;">
+                        Cómo decide el Score CFO: 40% Retorno sobre Capital (ROE) · 30% Rentabilidad (ROI) · 30% Velocidad · Prioridad absoluta a proyectos GO.
+                    </p>
+                    <ul class="tv-advisor-list">{advisor_li}</ul>
+                </div>
+                """
+            ),
+            unsafe_allow_html=True,
+        )
+
+    with col_cmp:
         if len(cfo_df) >= 2:
             top2 = cfo_df.iloc[1]
+            top2_name = str(top2["nombre_lote"])
             top2_verd = str(top2["veredicto"])
-            gap_score = float(top1["score_cfo"]) - float(top2["score_cfo"])
-            gap_roe = float(top1["cfo_roe"]) - float(top2["cfo_roe"])
-            gap_roi = float(top1["cfo_roi"]) - float(top2["cfo_roi"])
-            gap_cycle = float(top2["cfo_cycle_months"]) - float(top1["cfo_cycle_months"])  # >0 => #1 más rápido
-            gap_cap = float(top1["capital_requerido"]) - float(top2["capital_requerido"])  # >0 => #1 pide más capital
+            top2_pais = PAIS_DISPLAY.get(str(top2["pais"]), str(top2["pais"]))
+            top2_vert = VERTICAL_DISPLAY.get(str(top2["vertical"]), str(top2["vertical"]))
+            top2_score = float(top2["score_cfo"])
+            top2_cap = float(top2["capital_requerido"])
+            top2_roi = float(top2["cfo_roi"])
+            top2_roe = float(top2["cfo_roe"])
+            top2_cycle = float(top2["cfo_cycle_months"])
+
+            gap_roe = top1_roe - top2_roe
+            gap_roi = top1_roi - top2_roi
+            gap_cycle = top2_cycle - top1_cycle
+            gap_cap = top1_cap - top2_cap
 
             gains: List[str] = []
-            sacrifices: List[str] = []
-
+            consider: List[str] = []
             if top1_verd == "GO" and top2_verd != "GO":
-                gains.append(f"certeza operativa con veredicto <strong>GO</strong> (vs. {html.escape(top2_verd)} en #2)")
+                gains.append(f"luz verde operativa <strong>GO</strong> (frente a {html.escape(top2_verd)} en #2)")
             if gap_roe >= 0.5:
-                gains.append(f"<strong>+{gap_roe:.1f} pp</strong> de ROE estimado")
+                gains.append(f"<strong>+{gap_roe:.1f} pp</strong> más de retorno sobre tu capital (ROE)")
             elif gap_roe <= -0.5:
-                sacrifices.append(f"#2 ofrece <strong>+{abs(gap_roe):.1f} pp</strong> más de ROE")
-
+                consider.append(f"#2 ofrece <strong>+{abs(gap_roe):.1f} pp</strong> más de ROE")
             if gap_roi >= 0.3:
-                gains.append(f"<strong>+{gap_roi:.1f} pp</strong> de Net ROI")
+                gains.append(f"<strong>+{gap_roi:.1f} pp</strong> más de rentabilidad (ROI)")
             elif gap_roi <= -0.3:
-                sacrifices.append(f"#2 proyecta <strong>+{abs(gap_roi):.1f} pp</strong> más de Net ROI")
-
+                consider.append(f"#2 proyecta <strong>+{abs(gap_roi):.1f} pp</strong> más de ROI")
             if gap_cycle >= 0.2:
-                gains.append(f"rotación <strong>{gap_cycle:.1f} meses más rápida</strong>")
+                gains.append(f"recuperas tu dinero <strong>{gap_cycle:.1f} meses antes</strong>")
             elif gap_cycle <= -0.2:
-                sacrifices.append(f"#2 rota <strong>{abs(gap_cycle):.1f} meses más rápido</strong>")
+                consider.append(f"#2 termina <strong>{abs(gap_cycle):.1f} meses más rápido</strong>")
+            if gap_cap < -1000:
+                gains.append(f"necesitas <strong>${abs(gap_cap):,.0f} menos</strong> de capital inicial")
+            elif gap_cap > 1000:
+                consider.append(f"#2 requiere <strong>${gap_cap:,.0f} menos</strong> de capital inicial")
 
-            if gap_cap > 1000:
-                sacrifices.append(f"#2 requiere <strong>${gap_cap:,.0f} menos</strong> de capital inicial")
-            elif gap_cap < -1000:
-                gains.append(f"<strong>${abs(gap_cap):,.0f} menos</strong> de capital inicial requerido")
-
-            gains_txt = (
+            gains_sentence = (
                 "Con <strong>#1 ganas</strong> " + ", ".join(gains) + "."
                 if gains
-                else "<strong>#1</strong> mantiene una ventaja equilibrada en el puntaje ponderado CFO."
+                else "<strong>#1</strong> mantiene la mejor combinación global de seguridad, retorno y velocidad."
             )
-            tradeoff_txt = (
-                "<strong>Trade-off vs. #2:</strong> " + "; ".join(sacrifices) + "."
-                if sacrifices
-                else "<strong>Dominancia completa:</strong> #1 supera o iguala a #2 en rentabilidad, velocidad y exigencia de capital sin concesiones relevantes."
+            consider_sentence = (
+                "<strong>A considerar de #2:</strong> " + "; ".join(consider) + "."
+                if consider
+                else "<strong>Ventaja clara:</strong> #1 supera o iguala a #2 en todos los frentes clave sin concesiones importantes."
             )
 
+            cls_score_1 = "num win" if top1_score >= top2_score else "num"
+            cls_score_2 = "num win" if top2_score > top1_score else "num"
+            cls_cap_1 = "num win" if top1_cap <= top2_cap else "num"
+            cls_cap_2 = "num win" if top2_cap < top1_cap else "num"
+            cls_roi_1 = "num win" if top1_roi >= top2_roi else "num"
+            cls_roi_2 = "num win" if top2_roi > top1_roi else "num"
+            cls_roe_1 = "num win" if top1_roe >= top2_roe else "num"
+            cls_roe_2 = "num win" if top2_roe > top1_roe else "num"
+            cls_cyc_1 = "num win" if top1_cycle <= top2_cycle else "num"
+            cls_cyc_2 = "num win" if top2_cycle < top1_cycle else "num"
+
             st.markdown(
-                f"""
-                <div class="cfo-card cfo-tradeoff">
-                    <div class="cfo-kicker">⚖️ Trade-off Estratégico: #1 vs. Oportunidad #2</div>
-                    <div class="cfo-name" style="font-size:1.08rem;">#2: {html.escape(str(top2['nombre_lote']))}</div>
-                    <div>
-                        <span class="cfo-score-badge" style="background:#4338ca;">Score CFO: {float(top2['score_cfo']):.1f}</span>
-                        <span class="cfo-meta-pill">Brecha #1: {gap_score:+.1f} pts</span>
-                        <span class="cfo-meta-pill">{badge_map.get(top2_verd, top2_verd)}</span>
+                _clean_html(
+                    f"""
+                    <div class="tv-glass tv-glass-violet">
+                        <div class="tv-section-heading">⚖️ Comparación Directa: #1 vs #2</div>
+                        <table class="tv-vs-table">
+                            <thead>
+                                <tr>
+                                    <th>Criterio</th>
+                                    <th class="num">#1 {html.escape(top1_name)}</th>
+                                    <th class="num">#2 {html.escape(top2_name)}</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td>Veredicto</td>
+                                    <td class="num">{_verdict_badge_html(top1_verd)}</td>
+                                    <td class="num">{_verdict_badge_html(top2_verd)}</td>
+                                </tr>
+                                <tr>
+                                    <td>Score CFO</td>
+                                    <td class="{cls_score_1}">{top1_score:.1f} / 100</td>
+                                    <td class="{cls_score_2}">{top2_score:.1f} / 100</td>
+                                </tr>
+                                <tr>
+                                    <td>País y Tipo</td>
+                                    <td class="num">{html.escape(top1_pais)} · {html.escape(top1_vert)}</td>
+                                    <td class="num">{html.escape(top2_pais)} · {html.escape(top2_vert)}</td>
+                                </tr>
+                                <tr>
+                                    <td>💵 Capital Necesario</td>
+                                    <td class="{cls_cap_1}">${top1_cap:,.0f}</td>
+                                    <td class="{cls_cap_2}">${top2_cap:,.0f}</td>
+                                </tr>
+                                <tr>
+                                    <td>📈 Rentabilidad (ROI)</td>
+                                    <td class="{cls_roi_1}">{top1_roi:.1f}%</td>
+                                    <td class="{cls_roi_2}">{top2_roi:.1f}%</td>
+                                </tr>
+                                <tr>
+                                    <td>🚀 Retorno Capital (ROE)</td>
+                                    <td class="{cls_roe_1}">{top1_roe:.1f}%</td>
+                                    <td class="{cls_roe_2}">{top2_roe:.1f}%</td>
+                                </tr>
+                                <tr>
+                                    <td>⏱️ Tiempo Estimado</td>
+                                    <td class="{cls_cyc_1}">{top1_cycle:.1f} meses</td>
+                                    <td class="{cls_cyc_2}">{top2_cycle:.1f} meses</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                        <div class="tv-tradeoff-note">
+                            <div>✅ {gains_sentence}</div>
+                            <div style="margin-top:0.35rem;">🔀 {consider_sentence}</div>
+                        </div>
                     </div>
-                    <table class="cfo-vs-table">
-                        <thead>
-                            <tr><th>Dimensión</th><th style="text-align:right;">#1 Ganador</th><th style="text-align:right;">#2 Alternativa</th></tr>
-                        </thead>
-                        <tbody>
-                            <tr><td>ROE est. (40%)</td><td class="num">{float(top1['cfo_roe']):.1f}%</td><td class="num">{float(top2['cfo_roe']):.1f}%</td></tr>
-                            <tr><td>Net ROI (30%)</td><td class="num">{float(top1['cfo_roi']):.1f}%</td><td class="num">{float(top2['cfo_roi']):.1f}%</td></tr>
-                            <tr><td>Ciclo est. (30%)</td><td class="num">{float(top1['cfo_cycle_months']):.1f} m</td><td class="num">{float(top2['cfo_cycle_months']):.1f} m</td></tr>
-                            <tr><td>Capital Req.</td><td class="num">${float(top1['capital_requerido']):,.0f}</td><td class="num">${float(top2['capital_requerido']):,.0f}</td></tr>
-                        </tbody>
-                    </table>
-                    <div style="font-size:0.86rem;line-height:1.45;margin-top:0.35rem;">
-                        <div>✅ {gains_txt}</div>
-                        <div style="margin-top:0.3rem;">🔀 {tradeoff_txt}</div>
-                    </div>
-                </div>
-                """,
+                    """
+                ),
                 unsafe_allow_html=True,
             )
         else:
             st.markdown(
-                """
-                <div class="cfo-card cfo-tradeoff">
-                    <div class="cfo-kicker">⚖️ Trade-off Estratégico: #1 vs. #2</div>
-                    <div class="cfo-name" style="font-size:1.08rem;">Pendiente de segunda oportunidad</div>
-                    <div style="font-size:0.88rem;line-height:1.5;margin-top:0.5rem;">
-                        Actualmente existe <strong>1 oportunidad</strong> registrada en el portafolio.
-                        Sube un segundo expediente PDF/CSV o audita otro lote para activar la comparación directa
-                        de <strong>trade-off (ROE, ROI, velocidad y capital)</strong> frente a la Oportunidad #2.
+                _clean_html(
+                    """
+                    <div class="tv-glass tv-glass-violet">
+                        <div class="tv-section-heading">⚖️ Comparación Directa: #1 vs #2</div>
+                        <p style="font-size:0.95rem;color:#CBD5E1;line-height:1.55;margin:0.4rem 0 0 0;">
+                            Actualmente tienes <strong>1 proyecto</strong> registrado en tu portafolio.
+                            Sube una segunda oportunidad en la pestaña <strong>➕ Subir Nuevo Lote</strong>
+                            para ver aquí la tabla comparativa directa #1 vs #2.
+                        </p>
                     </div>
-                </div>
-                """,
+                    """
+                ),
                 unsafe_allow_html=True,
             )
 
-    cfo_act1, cfo_act2 = st.columns([1.3, 2.7])
-    with cfo_act1:
-        if st.button("🔬 Auditar Oportunidad #1", width="stretch", key="cfo_audit_top1_btn"):
-            st.session_state["_pending_audit_load"] = top1.to_dict()
-            st.rerun()
-    with cfo_act2:
-        with st.expander("📊 Ver tabla de Score CFO del portafolio", expanded=False):
-            cfo_view = cfo_df[
-                [
-                    "score_cfo",
-                    "veredicto",
-                    "nombre_lote",
-                    "pais",
-                    "vertical",
-                    "cfo_roe",
-                    "cfo_roi",
-                    "cfo_cycle_months",
-                    "capital_requerido",
-                ]
-            ].copy()
-            cfo_view["pais"] = cfo_view["pais"].map(lambda p: PAIS_DISPLAY.get(str(p), str(p)))
-            cfo_view["vertical"] = cfo_view["vertical"].map(lambda v: VERTICAL_DISPLAY.get(str(v), str(v)))
-            cfo_view = cfo_view.rename(
-                columns={
-                    "score_cfo": "Score CFO",
-                    "veredicto": "Veredicto",
-                    "nombre_lote": "Oportunidad",
-                    "pais": "País",
-                    "vertical": "Vertical",
-                    "cfo_roe": "ROE Est. (%)",
-                    "cfo_roi": "Net ROI (%)",
-                    "cfo_cycle_months": "Ciclo (m)",
-                    "capital_requerido": "Capital Req. ($)",
-                }
-            )
-            st.dataframe(
-                cfo_view.style.format(
-                    {
-                        "Score CFO": "{:.1f}",
-                        "ROE Est. (%)": "{:.1f}%",
-                        "Net ROI (%)": "{:.1f}%",
-                        "Ciclo (m)": "{:.1f}",
-                        "Capital Req. ($)": "${:,.0f}",
-                    }
-                ),
-                width="stretch",
-                hide_index=True,
-            )
-
-    return cfo_df
-
 
 # ---------------------------------------------------------------------------
-# Pestaña 1: Ranking Proactivo Multi-País & Multi-Vertical (SQLite / Supabase-ready)
+# Pestaña 2: ➕ Subir Nuevo Lote (Pantalla Dedicada, Centrada y Sin Ruido)
 # ---------------------------------------------------------------------------
-def render_ranking_tab(drive_folder_path: str) -> None:
-    st.subheader("🎯 Ranking Proactivo de Oportunidades")
+def render_upload_tab() -> None:
+    _, col_center, _ = st.columns([0.85, 2.3, 0.85])
+    with col_center:
+        if "_cloud_upload_feedback" in st.session_state:
+            fb = st.session_state.pop("_cloud_upload_feedback")
+            if int(fb.get("count", 0)) > 0:
+                saved_list = fb.get("names", [])
+                preview = ", ".join(saved_list[:5])
+                extra = f" (+{len(saved_list) - 5} más)" if len(saved_list) > 5 else ""
+                st.success(
+                    f"✅ ¡Listo! Se analizaron y guardaron **{fb['count']}** lote(s) en la nube: **{preview}{extra}**. "
+                    "El Score CFO y el ranking ya se actualizaron al instante."
+                )
+            for w in fb.get("warnings", []):
+                st.warning(f"⚠️ {w}")
 
-    if "_audit_loaded_banner" in st.session_state:
-        st.success(st.session_state.pop("_audit_loaded_banner"))
-
-    if "_cloud_upload_feedback" in st.session_state:
-        fb = st.session_state.pop("_cloud_upload_feedback")
-        if int(fb.get("count", 0)) > 0:
-            preview = ", ".join(fb.get("names", [])[:4])
-            extra = f" (+{len(fb['names']) - 4} más)" if len(fb.get("names", [])) > 4 else ""
-            st.success(f"☁️ Se cargaron **{fb['count']}** lote(s) hacia Supabase: {preview}{extra}")
-        for w in fb.get("warnings", []):
-            st.warning(f"⚠️ {w}")
-
-    all_opps_df = list_oportunidades()
-    backend_info = get_backend_status()
-    backend_icon = "☁️" if backend_info["mode"] == "Supabase" else "🗄️"
-    cloud_tag = " • Modo Nube activo" if CLOUD_MODE else ""
-    st.caption(
-        f"{backend_icon} **Base de datos activa: {backend_info['mode']}**{cloud_tag} — {backend_info['detail']}"
-    )
-
-    m1, m2, m3, m4, m5 = st.columns(5)
-    total_count = len(all_opps_df)
-    go_count = int((all_opps_df["veredicto"] == "GO").sum()) if total_count else 0
-    rev_count = int((all_opps_df["veredicto"] == "REVISAR").sum()) if total_count else 0
-    nogo_count = int((all_opps_df["veredicto"] == "NO-GO").sum()) if total_count else 0
-    paises_activos = int(all_opps_df["pais"].nunique()) if total_count else 0
-
-    m1.metric("Total Oportunidades", f"{total_count}")
-    m2.metric("🟢 GO", f"{go_count}")
-    m3.metric("🟡 REVISAR", f"{rev_count}")
-    m4.metric("🔴 NO-GO", f"{nogo_count}")
-    m5.metric("🌍 Países Activos", f"{paises_activos}")
-
-    st.markdown("---")
-    cfo_scored_df = render_cfo_advisor(all_opps_df)
-    st.markdown("---")
-
-    # Filtros: País, Vertical (todas las verticales siempre visibles) y Veredicto
-    f1, f2, f3 = st.columns([1.0, 1.5, 1.0])
-    with f1:
-        sel_paises = st.multiselect(
-            "🌍 País",
-            options=PAISES_VALIDOS,
-            default=PAISES_VALIDOS,
-            format_func=lambda p: PAIS_DISPLAY.get(p, p),
-            key="rank_filter_pais",
-        )
-    with f2:
-        sel_verticales = st.multiselect(
-            "🏢 Vertical",
-            options=VERTICALES_OPCIONES,
-            default=VERTICALES_OPCIONES,
-            format_func=lambda v: VERTICAL_DISPLAY.get(v, v),
-            key="rank_filter_vertical",
-        )
-    with f3:
-        sel_veredictos = st.multiselect(
-            "🚦 Veredicto",
-            options=VEREDICTOS_VALIDOS,
-            default=["GO", "REVISAR"],
-            key="rank_filter_veredicto",
+        st.markdown(
+            _clean_html(
+                """
+                <div class="tv-upload-header">
+                    <div class="tv-upload-title">➕ Subir Nuevo Lote</div>
+                    <p class="tv-upload-sub">
+                        Sube la ficha del proyecto en <strong>PDF</strong>, comparables o listado en <strong>CSV</strong>,
+                        o un expediente <strong>JSON</strong>. Terravision extrae los números y actualiza tu ranking automáticamente.
+                    </p>
+                </div>
+                """
+            ),
+            unsafe_allow_html=True,
         )
 
-    sort_col, btn_col = st.columns([2.8, 1.2])
-    with sort_col:
-        spark_sort = st.radio(
-            "Ordenamiento SPARK",
-            options=[
-                "🏆 Mayor Rentabilidad",
-                "⚡ Menor Inversión Requerida",
-                "⏳ Mayor Tiempo en Mercado (DOM)",
-            ],
-            index=0,
-            horizontal=True,
-            key="rank_spark_sort",
-        )
-    with btn_col:
-        st.markdown("<div style='height: 1.4rem;'></div>", unsafe_allow_html=True)
-        if CLOUD_MODE:
-            if st.button(
-                "📤 Subir expediente PDF/CSV",
+        with st.form("upload_new_lot_form", clear_on_submit=True):
+            up_files = st.file_uploader(
+                "Arrastra o selecciona tus archivos (PDF, CSV o JSON)",
+                type=["pdf", "csv", "json"],
+                accept_multiple_files=True,
+                key="tab2_cloud_uploader",
+            )
+
+            st.markdown("<div style='height: 0.45rem;'></div>", unsafe_allow_html=True)
+            c_pais, c_tipo = st.columns(2, gap="medium")
+            with c_pais:
+                up_pais = st.selectbox(
+                    "País",
+                    options=["Auto-detectar"] + PAISES_VALIDOS,
+                    index=0,
+                    format_func=lambda p: "Auto-detectar país" if p == "Auto-detectar" else PAIS_DISPLAY.get(p, p),
+                    key="tab2_pais_select",
+                )
+            with c_tipo:
+                up_tipo = st.selectbox(
+                    "Tipo de Proyecto",
+                    options=["Auto-detectar"] + VERTICALES_REQUERIDAS,
+                    index=0,
+                    format_func=lambda v: "Auto-detectar tipo" if v == "Auto-detectar" else VERTICAL_DISPLAY.get(v, v),
+                    key="tab2_tipo_select",
+                )
+
+            st.markdown("<div style='height: 0.55rem;'></div>", unsafe_allow_html=True)
+            submitted = st.form_submit_button(
+                "Analizar y Guardar en la Nube",
                 type="primary",
                 width="stretch",
-                key="rank_cloud_upload_btn",
-            ):
-                st.session_state["_show_cloud_upload_rank"] = not st.session_state.get(
-                    "_show_cloud_upload_rank", False
-                )
-        else:
-            if st.button("🔄 Sincronizar ahora", width="stretch", key="rank_quick_sync_btn"):
-                migrate_pipeline_csv_if_needed()
-                res = sync_expedientes(drive_folder_path)
-                st.session_state["_last_sync_summary"] = res
-                st.rerun()
-
-    if CLOUD_MODE and st.session_state.get("_show_cloud_upload_rank", False):
-        render_cloud_upload_panel("rank")
-
-    ranked_df = list_oportunidades(
-        paises=sel_paises,
-        verticales=sel_verticales,
-        veredictos=sel_veredictos,
-        sort_mode=spark_sort,
-    )
-
-    if ranked_df.empty:
-        empty_hint = (
-            "Haz clic en **📤 Subir expediente PDF/CSV** para cargar nuevos lotes hacia Supabase o ajusta los filtros."
-            if CLOUD_MODE
-            else "Ajusta los filtros (por ejemplo, incluye `NO-GO`) o haz clic en **🔄 Sincronizar Expedientes**."
-        )
-        st.info(f"No hay oportunidades que coincidan con los filtros seleccionados. {empty_hint}")
-        return
-
-    score_map: Dict[object, float] = {}
-    if not cfo_scored_df.empty and "score_cfo" in cfo_scored_df.columns:
-        score_map = dict(zip(cfo_scored_df["id"], cfo_scored_df["score_cfo"]))
-
-    badge_map = {"GO": "🟢 GO", "REVISAR": "🟡 REVISAR", "NO-GO": "🔴 NO-GO"}
-    display_rank = ranked_df.copy()
-    display_rank["Veredicto"] = display_rank["veredicto"].map(lambda v: badge_map.get(str(v), str(v)))
-    display_rank["score_cfo"] = display_rank["id"].map(score_map)
-    display_rank = display_rank[
-        [
-            "id",
-            "Veredicto",
-            "score_cfo",
-            "nombre_lote",
-            "pais",
-            "vertical",
-            "modelo_financiero",
-            "asking_price",
-            "capital_requerido",
-            "rentabilidad_principal",
-            "dom",
-            "valor_residual",
-            "precio_techo",
-            "fecha_ingesta",
-        ]
-    ].rename(
-        columns={
-            "id": "ID",
-            "score_cfo": "Score CFO",
-            "nombre_lote": "Oportunidad / Lote",
-            "pais": "País",
-            "vertical": "Vertical",
-            "modelo_financiero": "Modelo",
-            "asking_price": "Asking ($)",
-            "capital_requerido": "Capital Req. ($)",
-            "rentabilidad_principal": "Rentab. (%)",
-            "dom": "DOM (d)",
-            "valor_residual": "Valor Residual ($)",
-            "precio_techo": "Precio Techo ($)",
-            "fecha_ingesta": "Ingesta",
-        }
-    )
-
-    st.dataframe(
-        display_rank.style.format(
-            {
-                "Score CFO": "{:.1f}",
-                "Asking ($)": "${:,.0f}",
-                "Capital Req. ($)": "${:,.0f}",
-                "Rentab. (%)": "{:.1f}%",
-                "DOM (d)": "{:.0f}",
-                "Valor Residual ($)": "${:,.0f}",
-                "Precio Techo ($)": "${:,.0f}",
-            },
-            na_rep="—",
-        ),
-        width="stretch",
-        hide_index=True,
-    )
-
-    st.markdown("---")
-    st.subheader("🔎 Ficha Rápida y Envío a Auditoría Profunda")
-
-    opp_records = ranked_df.to_dict("records")
-    opp_labels = [
-        f"#{r['id']} | {badge_map.get(str(r['veredicto']), r['veredicto'])} | {r['nombre_lote']} ({r['pais']} • {r['vertical']})"
-        for r in opp_records
-    ]
-    sel_idx = st.selectbox(
-        "Selecciona un lote del ranking",
-        options=list(range(len(opp_records))),
-        format_func=lambda i: opp_labels[i],
-        key="rank_selected_opp_idx",
-    )
-    sel_opp = opp_records[sel_idx]
-
-    c_info, c_act = st.columns([2.6, 1.0])
-    with c_info:
-        st.markdown(
-            f"**{sel_opp['nombre_lote']}** &nbsp;•&nbsp; `{sel_opp['pais']}` &nbsp;•&nbsp; "
-            f"`{sel_opp['vertical']}` &nbsp;•&nbsp; {badge_map.get(str(sel_opp['veredicto']), sel_opp['veredicto'])}"
-        )
-        s1, s2, s3, s4, s5 = st.columns(5)
-        s1.metric("Asking Price", f"${float(sel_opp['asking_price']):,.0f}")
-        s2.metric("Capital Requerido", f"${float(sel_opp['capital_requerido']):,.0f}")
-        s3.metric("Rentabilidad", f"{float(sel_opp['rentabilidad_principal']):.1f}%")
-        s4.metric("Precio Techo", f"${float(sel_opp['precio_techo']):,.0f}")
-        s5.metric("DOM", f"{float(sel_opp['dom']):.0f} d")
-        st.caption(f"📁 Expediente: `{sel_opp['ruta_expediente'] or 'Registro manual / pipeline'}`")
-        if sel_opp.get("notas_agente"):
-            st.info(f"🤖 **Notas del Agente:** {sel_opp['notas_agente']}")
-
-    with c_act:
-        st.markdown("<div style='height: 1.6rem;'></div>", unsafe_allow_html=True)
-        if st.button("🔬 Enviar a Auditoría Profunda", width="stretch", type="primary", key="send_to_audit_btn"):
-            st.session_state["_pending_audit_load"] = sel_opp
-            st.rerun()
-        st.caption("Carga los parámetros y expediente de este lote en la Pestaña 2.")
-
-
-# ---------------------------------------------------------------------------
-# Barra Lateral: Agente Proactivo, Datos, Finanzas, Tiempo/Fases y Gobernanza BIM
-# ---------------------------------------------------------------------------
-with st.sidebar:
-    st.markdown("## 🏗️ Terravision")
-    st.caption("Agente Proactivo Multi-País • Build-to-Sell & Multi-Vertical")
-    st.divider()
-
-    st.markdown("### 🤖 Agente Proactivo (Supabase / SQLite)")
-    sb_status = get_backend_status()
-    sb_icon = "☁️" if sb_status["mode"] == "Supabase" else "🗄️"
-
-    if CLOUD_MODE:
-        drive_folder_path = ""
-        st.caption(f"☁️ **Modo Nube** • Backend: **{sb_status['mode']}**")
-        if st.button(
-            "📤 Subir expediente PDF/CSV",
-            type="primary",
-            width="stretch",
-            key="sidebar_cloud_upload_btn",
-        ):
-            st.session_state["_show_cloud_upload_sidebar"] = not st.session_state.get(
-                "_show_cloud_upload_sidebar", False
             )
-        if st.session_state.get("_show_cloud_upload_sidebar", False):
-            render_cloud_upload_panel("sidebar")
 
-        if st.button("🔄 Refrescar desde Supabase", width="stretch", key="sidebar_cloud_refresh_btn"):
-            migrated_n = migrate_pipeline_csv_if_needed()
-            sync_res = sync_expedientes("")
-            sync_res["migrated"] = migrated_n
-            st.session_state["_last_sync_summary"] = sync_res
-            st.rerun()
-    else:
-        drive_folder_path = st.text_input(
-            "📁 Carpeta sincronizada Google Drive",
-            value=DEFAULT_DRIVE_DIR,
-            key="drive_sync_folder_input",
-            help="Ruta local sincronizada de Drive que se escanea junto con `/data` buscando nuevos PDFs, CSVs o JSONs.",
+            if submitted:
+                if not up_files:
+                    st.warning("Selecciona al menos un archivo PDF, CSV o JSON antes de analizar.")
+                else:
+                    n_saved, names, warns = ingest_uploaded_expedientes(
+                        uploaded_files=list(up_files),
+                        pais_override=str(up_pais),
+                        vertical_override=str(up_tipo),
+                    )
+                    st.session_state["_cloud_upload_feedback"] = {
+                        "count": n_saved,
+                        "names": names,
+                        "warnings": warns,
+                    }
+                    st.rerun()
+
+        st.markdown(
+            _clean_html(
+                """
+                <div class="tv-glass" style="margin-top:1.15rem;padding:1rem 1.25rem;">
+                    <div style="font-size:0.86rem;font-weight:700;color:#00F5FF;margin-bottom:0.35rem;">
+                        ✨ Verticales estratégicas soportadas
+                    </div>
+                    <div style="font-size:0.88rem;color:#CBD5E1;line-height:1.55;">
+                        <strong>Build-to-Sell</strong> · <strong>Section 8 / Fourplex</strong> ·
+                        <strong>Industrial / Logística</strong> · <strong>Centros de Datos (Data Centers)</strong>
+                    </div>
+                </div>
+                """
+            ),
+            unsafe_allow_html=True,
         )
-        if st.button("🔄 Sincronizar Expedientes", width="stretch", key="sidebar_sync_btn"):
-            migrated_n = migrate_pipeline_csv_if_needed()
-            sync_res = sync_expedientes(drive_folder_path)
-            sync_res["migrated"] = migrated_n
-            st.session_state["_last_sync_summary"] = sync_res
-            st.rerun()
 
-    last_sync = st.session_state.get("_last_sync_summary")
-    if isinstance(last_sync, dict):
-        mig_n = int(last_sync.get("migrated_sqlite", 0))
-        mig_txt = f" | Migrados SQLite→Nube: **{mig_n}**" if mig_n > 0 else ""
-        st.caption(
-            f"{sb_icon} Backend: **{sb_status['mode']}** • Nuevos: **{last_sync.get('added', 0)}** | "
-            f"Omitidos: {last_sync.get('skipped', 0)}{mig_txt}"
-        )
-        visible_warnings = [
-            w
-            for w in last_sync.get("warnings", [])
-            if not (CLOUD_MODE and "carpeta no accesible" in str(w).lower())
-        ]
-        for w in visible_warnings[:2]:
-            st.caption(f"⚠️ {w}")
-    elif not CLOUD_MODE:
-        st.caption(f"{sb_icon} Backend: **{sb_status['mode']}**")
-    st.divider()
 
-    st.markdown("### 📂 Fuente de Datos (Auditoría)")
+# ---------------------------------------------------------------------------
+# Modo Experto y Auditoría Profunda (Encapsulado dentro de Expander en Pestaña 3)
+# ---------------------------------------------------------------------------
+def render_expert_audit_section() -> None:
     active_audit_opp = st.session_state.get("_active_audit_opp")
     override_exp_path = (
         str(active_audit_opp.get("ruta_expediente"))
@@ -2862,153 +3362,316 @@ with st.sidebar:
         else None
     )
 
-    uploaded_udo = st.file_uploader(
-        "PDF / Texto de Normativa UDO o Ficha del Predio",
-        type=["pdf", "txt", "md"],
-        help="Si no subes un archivo, se carga automáticamente el expediente seleccionado o `/data`.",
-    )
-    uploaded_csv = st.file_uploader(
-        "CSV de Comparables Vendidos (últimos 90 días)",
-        type=["csv"],
-        help="Acepta formato estándar o exportación cruda de Redfin.",
-    )
+    if isinstance(active_audit_opp, dict):
+        b_col1, b_col2 = st.columns([3.4, 1.1])
+        with b_col1:
+            st.info(
+                f"🔬 **Auditando proyecto seleccionado:** `{active_audit_opp.get('nombre_lote')}` "
+                f"({PAIS_DISPLAY.get(str(active_audit_opp.get('pais')), active_audit_opp.get('pais'))} • "
+                f"{VERTICAL_DISPLAY.get(str(active_audit_opp.get('vertical')), active_audit_opp.get('vertical'))})"
+            )
+        with b_col2:
+            if st.button("↩️ Usar archivo /data", width="stretch", key="reset_active_audit_btn"):
+                st.session_state.pop("_active_audit_opp", None)
+                st.rerun()
 
-    udo_source_name, udo_text = load_udo_document(uploaded_udo, override_path=override_exp_path)
-    csv_source_name, comps_raw_df = load_comparables_csv(uploaded_csv, override_path=override_exp_path)
+    st.markdown("#### 1. Archivos de Auditoría, Higiene de Comparables y Parámetros Manuales")
 
-    st.caption(f"📄 UDO activo: `{udo_source_name}`")
-    st.caption(f"📊 CSV activo: `{csv_source_name}`")
-
-    only_new_build = st.checkbox(
-        "🏗️ Solo Obra Nueva / Reciente",
-        value=False,
-        key="filter_only_new_build",
-        help="Compara Obra Nueva vs. Obra Nueva filtrando comparables por año de construcción (`year_built`).",
-    )
-    min_year_built = st.number_input(
-        "Año mínimo de construcción (`year_built`)",
-        min_value=1950,
-        max_value=2030,
-        value=2022,
-        step=1,
-        disabled=not only_new_build,
-        key="filter_min_year_built",
-    )
-    exclude_units = st.checkbox(
-        "🧹 Excluir Townhomes / Unidades (#, Unit, Apt)",
-        value=True,
-        key="filter_exclude_units",
-        help="Filtra direcciones con #, Unit, Apt o Suite (sin distinguir mayúsculas) antes de calcular ARV y $/sqft.",
-    )
-    st.divider()
-
-    st.markdown("### ⚙️ Parámetros del Proyecto (USD)")
-    geo_c1, geo_c2 = st.columns(2)
-    with geo_c1:
-        audit_pais = st.selectbox(
-            "País",
-            options=PAISES_VALIDOS,
-            index=0,
-            format_func=lambda p: PAIS_DISPLAY.get(p, p),
-            key="audit_pais_select",
+    cfg_col1, cfg_col2, cfg_col3 = st.columns(3, gap="medium")
+    with cfg_col1:
+        st.markdown("**📂 Fuentes y Filtros de Comparables**")
+        uploaded_udo = st.file_uploader(
+            "PDF / Texto UDO o Ficha del Predio",
+            type=["pdf", "txt", "md"],
+            key="expert_udo_uploader",
+            help="Si no subes un archivo, se usa automáticamente el expediente seleccionado o `/data`.",
         )
-    with geo_c2:
-        audit_vertical = st.selectbox(
-            "Vertical",
-            options=VERTICALES_OPCIONES,
-            index=0,
-            format_func=lambda v: VERTICAL_DISPLAY.get(v, v),
-            key="audit_vertical_select",
+        uploaded_csv = st.file_uploader(
+            "CSV de Comparables Vendidos (90 días)",
+            type=["csv"],
+            key="expert_csv_uploader",
+            help="Acepta formato estándar o exportación cruda de Redfin.",
         )
-    asking_price = st.number_input(
-        "Asking Price del lote ($)",
-        min_value=0.0,
-        max_value=5_000_000.0,
-        value=60_000.0,
-        step=2_500.0,
-        format="%.0f",
-        key="asking_price_input",
-    )
-    sqft_buildable = st.number_input(
-        "Área construible (sqft)",
-        min_value=500.0,
-        max_value=15_000.0,
-        value=3_000.0,
-        step=50.0,
-        format="%.0f",
-    )
-    hard_cost_per_sqft = st.number_input(
-        "Hard Cost por sqft ($/sqft)",
-        min_value=50.0,
-        max_value=500.0,
-        value=132.0,
-        step=5.0,
-        format="%.2f",
-    )
+        udo_source_name, udo_text = load_udo_document(uploaded_udo, override_path=override_exp_path)
+        csv_source_name, comps_raw_df = load_comparables_csv(uploaded_csv, override_path=override_exp_path)
+        st.caption(f"📄 UDO activo: `{udo_source_name}`")
+        st.caption(f"📊 CSV activo: `{csv_source_name}`")
 
-    st.divider()
-    st.markdown("### 🌐 Actualizar Mercado (RentCast API)")
+        only_new_build = st.checkbox(
+            "🏗️ Solo Obra Nueva / Reciente",
+            value=False,
+            key="filter_only_new_build",
+            help="Filtra comparables por año de construcción (`year_built`).",
+        )
+        min_year_built = st.number_input(
+            "Año mínimo de construcción (`year_built`)",
+            min_value=1950,
+            max_value=2030,
+            value=2022,
+            step=1,
+            disabled=not only_new_build,
+            key="filter_min_year_built",
+        )
+        exclude_units = st.checkbox(
+            "🧹 Excluir Townhomes / Unidades (#, Unit, Apt)",
+            value=True,
+            key="filter_exclude_units",
+            help="Filtra direcciones con #, Unit, Apt o Suite antes de calcular ARV y $/sqft.",
+        )
+        if not CLOUD_MODE:
+            drive_folder_path = st.text_input(
+                "📁 Carpeta sincronizada Google Drive",
+                value=DEFAULT_DRIVE_DIR,
+                key="drive_sync_folder_input",
+            )
+            if st.button("🔄 Sincronizar carpeta Drive", width="stretch", key="expert_drive_sync_btn"):
+                migrate_pipeline_csv_if_needed()
+                st.session_state["_last_sync_summary"] = sync_expedientes(drive_folder_path)
+                st.rerun()
+
+    with cfg_col2:
+        st.markdown("**🧮 Calculadora Manual del Proyecto (USD)**")
+        geo_c1, geo_c2 = st.columns(2)
+        with geo_c1:
+            audit_pais = st.selectbox(
+                "País",
+                options=PAISES_VALIDOS,
+                index=0,
+                format_func=lambda p: PAIS_DISPLAY.get(p, p),
+                key="audit_pais_select",
+            )
+        with geo_c2:
+            audit_vertical = st.selectbox(
+                "Tipo de Proyecto",
+                options=VERTICALES_OPCIONES,
+                index=0,
+                format_func=lambda v: VERTICAL_DISPLAY.get(v, v),
+                key="audit_vertical_select",
+            )
+        asking_price = st.number_input(
+            "Asking Price del lote ($)",
+            min_value=0.0,
+            max_value=5_000_000.0,
+            value=60_000.0,
+            step=2_500.0,
+            format="%.0f",
+            key="asking_price_input",
+        )
+        sqft_buildable = st.number_input(
+            "Área construible (sqft)",
+            min_value=500.0,
+            max_value=15_000.0,
+            value=3_000.0,
+            step=50.0,
+            format="%.0f",
+            key="expert_sqft_input",
+        )
+        hard_cost_per_sqft = st.number_input(
+            "Hard Cost por sqft ($/sqft)",
+            min_value=50.0,
+            max_value=500.0,
+            value=132.0,
+            step=5.0,
+            format="%.2f",
+            key="expert_hard_cost_input",
+        )
+        site_work_costs = st.number_input(
+            "Site Work / Impact Fees / Séptico (USD)",
+            min_value=0.0,
+            max_value=500_000.0,
+            value=15_000.0,
+            step=1_000.0,
+            format="%.0f",
+            key="site_work_costs_input",
+        )
+        financing_model = st.radio(
+            "Esquema financiero",
+            options=["Preventa / CP Loan (Asset-Light)", "Spec Build Tradicional"],
+            index=0,
+            key="financing_model_mode",
+        )
+        is_cp_loan = financing_model == "Preventa / CP Loan (Asset-Light)"
+        if is_cp_loan:
+            financing_pct = 0.0
+            soft_costs_pct = 0.0
+            st.caption("Financing Costs: **0.0%** (CP Loan a cargo del comprador final).")
+            closing_sales_pct = st.number_input(
+                "Soft Costs / Cierre desarrollador (% ARV)",
+                min_value=0.0,
+                max_value=30.0,
+                value=8.0,
+                step=0.5,
+                format="%.1f",
+                key="cp_dev_soft_closing_pct",
+            )
+        else:
+            soft_costs_pct = st.number_input(
+                "Soft Costs (% de Hard Costs)",
+                min_value=0.0,
+                max_value=40.0,
+                value=10.0,
+                step=0.5,
+                format="%.1f",
+                key="spec_soft_costs_pct",
+            )
+            financing_pct = st.number_input(
+                "Financing Costs base (% para 7 meses)",
+                min_value=0.0,
+                max_value=30.0,
+                value=6.0,
+                step=0.5,
+                format="%.1f",
+                key="spec_financing_pct",
+            )
+            closing_sales_pct = st.number_input(
+                "Closing & Sales Costs (% del ARV)",
+                min_value=0.0,
+                max_value=20.0,
+                value=7.0,
+                step=0.5,
+                format="%.1f",
+                key="spec_closing_sales_pct",
+            )
+
+    with cfg_col3:
+        st.markdown("**⏱️ Plazos, Umbrales, RentCast & BIM**")
+        use_phase_breakdown = st.checkbox(
+            "Calcular desde desglose de fases",
+            value=False,
+            key="expert_use_phases_chk",
+        )
+        if use_phase_breakdown:
+            ph1, ph2, ph3 = st.columns(3)
+            with ph1:
+                phase_permits_design = st.number_input(
+                    "Permisos (m)", min_value=0.0, max_value=18.0, value=1.5, step=0.5, format="%.1f", key="expert_ph_permits"
+                )
+            with ph2:
+                phase_shell = st.number_input(
+                    "Obra Gris (m)", min_value=0.5, max_value=24.0, value=3.0, step=0.5, format="%.1f", key="expert_ph_shell"
+                )
+            with ph3:
+                phase_finishes = st.number_input(
+                    "Acabados (m)", min_value=0.5, max_value=18.0, value=2.5, step=0.5, format="%.1f", key="expert_ph_finishes"
+                )
+            construction_months = phase_permits_design + phase_shell + phase_finishes
+            st.caption(f"Tiempo total de construcción: **{construction_months:.1f} meses**")
+        else:
+            construction_months = st.number_input(
+                "Tiempo de construcción (meses)",
+                min_value=1.0,
+                max_value=36.0,
+                value=7.0,
+                step=0.5,
+                format="%.1f",
+                key="construction_months_input",
+            )
+            phase_permits_design = round(construction_months * (1.5 / 7.0), 1)
+            phase_shell = round(construction_months * (3.0 / 7.0), 1)
+            phase_finishes = round(max(construction_months - phase_permits_design - phase_shell, 0.0), 1)
+
+        um1, um2 = st.columns(2)
+        with um1:
+            min_net_roi_pct = st.number_input(
+                "Net ROI mínimo (%)",
+                min_value=0.0,
+                max_value=60.0,
+                value=18.0,
+                step=1.0,
+                format="%.1f",
+                key="expert_min_roi_input",
+            )
+        with um2:
+            max_dom = st.number_input(
+                "DOM máximo (días)",
+                min_value=5,
+                max_value=365,
+                value=60,
+                step=5,
+                key="expert_max_dom_input",
+            )
+        fallback_active_listings = st.number_input(
+            "Inventario activo de respaldo",
+            min_value=0,
+            max_value=500,
+            value=6,
+            step=1,
+            key="expert_fallback_active_input",
+        )
+
+        # Gobernanza BIM compacta
+        bim_c1, bim_c2 = st.columns(2)
+        with bim_c1:
+            lod_target = st.selectbox(
+                "LOD objetivo BIM",
+                options=["LOD 200", "LOD 300", "LOD 350", "LOD 350/400", "LOD 400", "LOD 500"],
+                index=3,
+                key="bim_lod_target",
+            )
+            spi = st.number_input(
+                "SPI (4D)", min_value=0.50, max_value=1.50, value=1.00, step=0.01, format="%.2f", key="bim_spi"
+            )
+        with bim_c2:
+            visual_360_weekly = st.radio(
+                "Seguimiento 360°", options=["Sí", "No"], index=0, horizontal=True, key="bim_visual_360"
+            )
+            cpi = st.number_input(
+                "CPI (5D)", min_value=0.50, max_value=1.50, value=1.00, step=0.01, format="%.2f", key="bim_cpi"
+            )
+        clash_resolved_pct = st.slider(
+            "Clash Detection resuelto (%)", min_value=0, max_value=100, value=100, step=1, key="bim_clash_pct"
+        )
+
+    # Bloque RentCast API en fila limpia
+    st.markdown("---")
+    st.markdown("#### 🌐 Actualizar Comparables en Vivo (RentCast API)")
     rc_usage = load_rentcast_usage()
     rc_used = int(rc_usage["count"])
     rc_limit = int(rc_usage["limit"])
     rc_blocked = rc_used >= rc_limit
-
     st.caption(f"🛡️ **Cuota RentCast usada este mes: {rc_used} / {rc_limit}**")
     if rc_blocked:
-        st.error(f"Límite mensual alcanzado ({rc_used}/{rc_limit}). Botón bloqueado para evitar cobros por excedente.")
+        st.error(f"Límite mensual alcanzado ({rc_used}/{rc_limit}). Botón bloqueado para evitar cobros.")
 
-    default_rc_key = _load_env_secret("RENTCAST_API_KEY")
-    rc_api_key = st.text_input(
-        "RentCast API Key",
-        value=default_rc_key,
-        type="password",
-        key="rentcast_api_key_input",
-        help="Se lee automáticamente desde .env o variable RENTCAST_API_KEY si existe.",
-    )
-    rc_address = st.text_input(
-        "Dirección del lote",
-        value="10336 Lakeshore Dr, Lancaster, SC 29720",
-        key="rentcast_address_input",
-    )
-    st.caption(f"📐 Área objetivo (sqft_buildable): **{sqft_buildable:,.0f} sqft**")
-    rc_c1, rc_c2 = st.columns(2)
-    with rc_c1:
-        rc_beds = st.number_input(
-            "Habitaciones",
-            min_value=1,
-            max_value=12,
-            value=4,
-            step=1,
-            key="rentcast_beds_input",
+    rc_r1, rc_r2, rc_r3, rc_r4, rc_r5 = st.columns([1.4, 1.8, 0.7, 0.7, 1.2])
+    with rc_r1:
+        default_rc_key = _load_env_secret("RENTCAST_API_KEY")
+        rc_api_key = st.text_input(
+            "RentCast API Key",
+            value=default_rc_key,
+            type="password",
+            key="rentcast_api_key_input",
         )
-    with rc_c2:
+    with rc_r2:
+        rc_address = st.text_input(
+            "Dirección del lote",
+            value="10336 Lakeshore Dr, Lancaster, SC 29720",
+            key="rentcast_address_input",
+        )
+    with rc_r3:
+        rc_beds = st.number_input("Hab.", min_value=1, max_value=12, value=4, step=1, key="rentcast_beds_input")
+    with rc_r4:
         rc_baths = st.number_input(
-            "Baños",
-            min_value=1.0,
-            max_value=10.0,
-            value=3.5,
-            step=0.5,
-            format="%.1f",
-            key="rentcast_baths_input",
+            "Baños", min_value=1.0, max_value=10.0, value=3.5, step=0.5, format="%.1f", key="rentcast_baths_input"
         )
-
-    if st.button(
-        "🔄 Consultar Comparables en Vivo",
-        disabled=rc_blocked,
-        width="stretch",
-        key="rentcast_fetch_btn",
-        help="Solo consume 1 llamada al hacer clic manual. Guarda caché local en /data/comparables_rentcast.csv.",
-    ):
-        with st.spinner("Consultando RentCast AVM (últimos 90 días)..."):
-            ok, msg, _ = fetch_rentcast_comparables(
-                api_key=rc_api_key,
-                address=rc_address,
-                bedrooms=int(rc_beds),
-                bathrooms=float(rc_baths),
-                square_footage=float(sqft_buildable),
-            )
-        st.session_state["_rentcast_feedback"] = (ok, msg)
-        st.rerun()
+    with rc_r5:
+        st.markdown("<div style='height: 1.65rem;'></div>", unsafe_allow_html=True)
+        if st.button(
+            "🔄 Consultar RentCast",
+            disabled=rc_blocked,
+            width="stretch",
+            key="rentcast_fetch_btn",
+        ):
+            with st.spinner("Consultando RentCast AVM (últimos 90 días)..."):
+                ok, msg, _ = fetch_rentcast_comparables(
+                    api_key=rc_api_key,
+                    address=rc_address,
+                    bedrooms=int(rc_beds),
+                    bathrooms=float(rc_baths),
+                    square_footage=float(sqft_buildable),
+                )
+            st.session_state["_rentcast_feedback"] = (ok, msg)
+            st.rerun()
 
     if "_rentcast_feedback" in st.session_state:
         fb_ok, fb_msg = st.session_state["_rentcast_feedback"]
@@ -3016,274 +3679,63 @@ with st.sidebar:
             st.success(fb_msg)
         else:
             st.error(fb_msg)
-    st.divider()
 
-    st.markdown("### ⏱️ Tiempo de Construcción y Fases")
-    use_phase_breakdown = st.checkbox(
-        "Calcular desde desglose de fases",
-        value=False,
-        help="Activa esta opción para definir Permisos/Diseño, Obra Gris y Acabados/Cierre por separado.",
+    # Procesamiento de UDO, Mercado, Finanzas y BIM
+    udo_analysis = analyze_udo_for_checklist(udo_text)
+    _editor_sig = re.sub(
+        r"[^A-Za-z0-9_]",
+        "_",
+        f"{csv_source_name}_{len(comps_raw_df)}_{int(only_new_build)}_{int(min_year_built)}_{int(exclude_units)}",
     )
-    if use_phase_breakdown:
-        phase_permits_design = st.number_input(
-            "Permisos / Diseño (meses)",
-            min_value=0.0,
-            max_value=18.0,
-            value=1.5,
-            step=0.5,
-            format="%.1f",
-        )
-        phase_shell = st.number_input(
-            "Obra Gris (meses)",
-            min_value=0.5,
-            max_value=24.0,
-            value=3.0,
-            step=0.5,
-            format="%.1f",
-        )
-        phase_finishes = st.number_input(
-            "Acabados / Cierre (meses)",
-            min_value=0.5,
-            max_value=18.0,
-            value=2.5,
-            step=0.5,
-            format="%.1f",
-        )
-        construction_months = phase_permits_design + phase_shell + phase_finishes
-        st.info(f"Tiempo total de construcción: **{construction_months:.1f} meses**")
-    else:
-        construction_months = st.number_input(
-            "Tiempo estimado de construcción (meses)",
-            min_value=1.0,
-            max_value=36.0,
-            value=7.0,
-            step=0.5,
-            format="%.1f",
-            key="construction_months_input",
-            help="Base estándar: 7 meses. El costo financiero se ajusta proporcionalmente si la obra se alarga o acorta.",
-        )
-        phase_permits_design = round(construction_months * (1.5 / 7.0), 1)
-        phase_shell = round(construction_months * (3.0 / 7.0), 1)
-        phase_finishes = round(max(construction_months - phase_permits_design - phase_shell, 0.0), 1)
+    comps_editor_key = f"comps_editor_{_editor_sig}"
+    _edited_rows = st.session_state.get(comps_editor_key, {}).get("edited_rows", {})
+    excluded_comp_indices = {
+        int(row_idx)
+        for row_idx, changes in _edited_rows.items()
+        if isinstance(changes, dict) and changes.get("Incluir") is False
+    }
 
-    st.markdown("### 🏦 Modelo de Financiamiento")
-    financing_model = st.radio(
-        "Esquema financiero",
-        options=["Preventa / CP Loan (Asset-Light)", "Spec Build Tradicional"],
-        index=0,
-        key="financing_model_mode",
-        help="Preventa / CP Loan (default) fija Financing en 0% (crédito a nombre del comprador). Spec Build usa deuda promotora + costos estándar.",
+    market = compute_market_metrics(
+        comps_raw_df,
+        float(sqft_buildable),
+        int(fallback_active_listings),
+        only_new_build=bool(only_new_build),
+        min_year_built=int(min_year_built),
+        exclude_units=bool(exclude_units),
+        excluded_indices=excluded_comp_indices,
     )
-    is_cp_loan = financing_model == "Preventa / CP Loan (Asset-Light)"
-
-    st.markdown("### 📉 Costos y Umbrales")
-    site_work_costs = st.number_input(
-        "Site Work / Impact Fees / Séptico (USD)",
-        min_value=0.0,
-        max_value=500_000.0,
-        value=15_000.0,
-        step=1_000.0,
-        format="%.0f",
-        key="site_work_costs_input",
-        help="Rubro independiente para preparación de terreno, acometidas, impact fees municipales o sistema séptico.",
+    fin = compute_financials(
+        arv=float(market["arv"]),
+        asking_price=float(asking_price),
+        sqft_buildable=float(sqft_buildable),
+        hard_cost_per_sqft=float(hard_cost_per_sqft),
+        soft_costs_pct=float(soft_costs_pct),
+        financing_pct=float(financing_pct),
+        closing_sales_pct=float(closing_sales_pct),
+        min_net_roi_pct=float(min_net_roi_pct),
+        construction_months=float(construction_months),
+        avg_dom=float(market["avg_dom"]),
+        site_work_costs=float(site_work_costs),
     )
-    if is_cp_loan:
-        financing_pct = 0.0
-        soft_costs_pct = 0.0
-        st.info("Financing Costs: **0.0%** (CP Loan a cargo del comprador final).")
-        closing_sales_pct = st.number_input(
-            "Soft Costs / Cierre del desarrollador (% del ARV)",
-            min_value=0.0,
-            max_value=30.0,
-            value=8.0,
-            step=0.5,
-            format="%.1f",
-            key="cp_dev_soft_closing_pct",
-            help="Agrupa permisos, licencias, estudios y cierre comercial del desarrollador bajo Preventa / CP Loan.",
-        )
-    else:
-        soft_costs_pct = st.number_input(
-            "Soft Costs (% de Hard Costs)",
-            min_value=0.0,
-            max_value=40.0,
-            value=10.0,
-            step=0.5,
-            format="%.1f",
-            key="spec_soft_costs_pct",
-        )
-        financing_pct = st.number_input(
-            "Financing Costs base (% para 7 meses)",
-            min_value=0.0,
-            max_value=30.0,
-            value=6.0,
-            step=0.5,
-            format="%.1f",
-            key="spec_financing_pct",
-            help="Se escala automáticamente con `construction_months` (tasa efectiva = base × meses / 7).",
-        )
-        closing_sales_pct = st.number_input(
-            "Closing & Sales Costs (% del ARV)",
-            min_value=0.0,
-            max_value=20.0,
-            value=7.0,
-            step=0.5,
-            format="%.1f",
-            key="spec_closing_sales_pct",
-        )
-    min_net_roi_pct = st.number_input(
-        "Net ROI mínimo requerido (%)",
-        min_value=0.0,
-        max_value=60.0,
-        value=18.0,
-        step=1.0,
-        format="%.1f",
-    )
-    max_dom = st.number_input(
-        "DOM máximo permitido (días)",
-        min_value=5,
-        max_value=365,
-        value=60,
-        step=5,
-    )
-    fallback_active_listings = st.number_input(
-        "Inventario activo de respaldo (si CSV no trae Active)",
-        min_value=0,
-        max_value=500,
-        value=6,
-        step=1,
-        help="Se usa únicamente para calcular MSI cuando el CSV cargado no incluye filas Active ni columna active_inventory.",
+    bim = evaluate_bim_health(
+        lod_target=str(lod_target),
+        spi=float(spi),
+        cpi=float(cpi),
+        clash_resolved_pct=float(clash_resolved_pct),
+        visual_360_weekly=str(visual_360_weekly),
     )
 
-    st.divider()
-    st.markdown("### 📐 Gobernanza BIM (ISO 19650 / 4D-5D)")
-    lod_target = st.selectbox(
-        "LOD objetivo contractual",
-        options=["LOD 200", "LOD 300", "LOD 350", "LOD 350/400", "LOD 400", "LOD 500"],
-        index=3,
-        key="bim_lod_target",
-    )
-    spi = st.number_input(
-        "SPI — Cumplimiento cronograma 4D",
-        min_value=0.50,
-        max_value=1.50,
-        value=1.00,
-        step=0.01,
-        format="%.2f",
-        key="bim_spi",
-        help="Schedule Performance Index (4D). Alerta si < 0.95; crítico si < 0.90; NO-GO si < 0.85.",
-    )
-    cpi = st.number_input(
-        "CPI — Control presupuestal 5D",
-        min_value=0.50,
-        max_value=1.50,
-        value=1.00,
-        step=0.01,
-        format="%.2f",
-        key="bim_cpi",
-        help="Cost Performance Index (5D). Alerta si < 0.95; crítico si < 0.90; NO-GO si < 0.85.",
-    )
-    clash_resolved_pct = st.slider(
-        "Clash Detection resuelto (%)",
-        min_value=0,
-        max_value=100,
-        value=100,
-        step=1,
-        key="bim_clash_pct",
-    )
-    visual_360_weekly = st.radio(
-        "Seguimiento visual de obra 360° semanal",
-        options=["Sí", "No"],
-        index=0,
-        horizontal=True,
-        key="bim_visual_360",
-    )
+    if st.session_state.get("_last_udo_source") != udo_source_name:
+        st.session_state["_last_udo_source"] = udo_source_name
+        for item in CHECKLIST_ITEMS:
+            st.session_state[f"chk_{item['key']}"] = udo_analysis[item["key"]]["suggested"]
 
+    checklist_states = {
+        item["key"]: st.session_state.get(f"chk_{item['key']}", udo_analysis[item["key"]]["suggested"])
+        for item in CHECKLIST_ITEMS
+    }
 
-# ---------------------------------------------------------------------------
-# Procesamiento de UDO, Mercado, Finanzas y Gobernanza BIM
-# ---------------------------------------------------------------------------
-udo_analysis = analyze_udo_for_checklist(udo_text)
-
-# Leer filas desmarcadas manualmente en st.data_editor (sin gastar llamadas de API)
-_editor_sig = re.sub(
-    r"[^A-Za-z0-9_]",
-    "_",
-    f"{csv_source_name}_{len(comps_raw_df)}_{int(only_new_build)}_{int(min_year_built)}_{int(exclude_units)}",
-)
-comps_editor_key = f"comps_editor_{_editor_sig}"
-_edited_rows = st.session_state.get(comps_editor_key, {}).get("edited_rows", {})
-excluded_comp_indices = {
-    int(row_idx)
-    for row_idx, changes in _edited_rows.items()
-    if isinstance(changes, dict) and changes.get("Incluir") is False
-}
-
-market = compute_market_metrics(
-    comps_raw_df,
-    sqft_buildable,
-    int(fallback_active_listings),
-    only_new_build=bool(only_new_build),
-    min_year_built=int(min_year_built),
-    exclude_units=bool(exclude_units),
-    excluded_indices=excluded_comp_indices,
-)
-fin = compute_financials(
-    arv=float(market["arv"]),
-    asking_price=float(asking_price),
-    sqft_buildable=float(sqft_buildable),
-    hard_cost_per_sqft=float(hard_cost_per_sqft),
-    soft_costs_pct=float(soft_costs_pct),
-    financing_pct=float(financing_pct),
-    closing_sales_pct=float(closing_sales_pct),
-    min_net_roi_pct=float(min_net_roi_pct),
-    construction_months=float(construction_months),
-    avg_dom=float(market["avg_dom"]),
-    site_work_costs=float(site_work_costs),
-)
-bim = evaluate_bim_health(
-    lod_target=str(lod_target),
-    spi=float(spi),
-    cpi=float(cpi),
-    clash_resolved_pct=float(clash_resolved_pct),
-    visual_360_weekly=str(visual_360_weekly),
-)
-
-if st.session_state.get("_last_udo_source") != udo_source_name:
-    st.session_state["_last_udo_source"] = udo_source_name
-    for item in CHECKLIST_ITEMS:
-        st.session_state[f"chk_{item['key']}"] = udo_analysis[item["key"]]["suggested"]
-
-checklist_states = {
-    item["key"]: st.session_state.get(f"chk_{item['key']}", udo_analysis[item["key"]]["suggested"])
-    for item in CHECKLIST_ITEMS
-}
-
-# Encabezado principal
-st.markdown(
-    "<div class='section-tag'>AGENTE PROACTIVO MULTI-PAÍS &amp; MULTI-VERTICAL • ISO 19650 / 4D-5D • SQLITE → SUPABASE READY</div>",
-    unsafe_allow_html=True,
-)
-st.title("Terravision — Agente Proactivo de Inversiones")
-
-tab_ranking, tab_audit = st.tabs(["🎯 Ranking Proactivo", "🔬 Auditoría Profunda"])
-
-with tab_ranking:
-    render_ranking_tab(drive_folder_path)
-
-with tab_audit:
-    if isinstance(active_audit_opp, dict):
-        b_col1, b_col2 = st.columns([3.5, 1.0])
-        with b_col1:
-            st.info(
-                f"🔬 **Auditando expediente desde Ranking:** `{active_audit_opp.get('nombre_lote')}` "
-                f"({active_audit_opp.get('pais')} • {active_audit_opp.get('vertical')})"
-            )
-        with b_col2:
-            if st.button("↩️ Expediente default /data", width="stretch", key="reset_active_audit_btn"):
-                st.session_state.pop("_active_audit_opp", None)
-                st.rerun()
-
-    # Fecha del comparable más reciente + alerta de antigüedad (> 30 días)
+    st.markdown("---")
     latest_comp_date = market.get("latest_comp_date")
     latest_comp_age = market.get("latest_comp_age_days")
     redfin_tag = " • Mapeo automático **Redfin CSV** activo" if market.get("is_redfin") else ""
@@ -3299,29 +3751,23 @@ with tab_audit:
         if latest_comp_age > 30:
             st.warning(
                 f"⚠️ **Alerta de frescura de comparables:** El comparable más reciente (`{latest_comp_date.isoformat()}`) "
-                f"tiene **{latest_comp_age} días** de antigüedad (> 30 días respecto a hoy `{dt.date.today().isoformat()}`). "
-                "Se recomienda descargar comparables recientes de Redfin/MLS antes de presentar oferta."
+                f"tiene **{latest_comp_age} días** de antigüedad (> 30 días respecto a hoy `{dt.date.today().isoformat()}`)."
             )
     else:
         st.caption(f"📅 **Fecha del comparable más reciente:** No disponible en el CSV cargado{redfin_tag}")
 
-    # Contenedores superiores para Semáforo, fila principal de tarjetas KPI y barra de acciones
     verdict_container = st.container()
     kpi_container = st.container()
     actions_container = st.container()
 
     st.markdown("---")
-
-    # ---------------------------------------------------------------------------
-    # Dos columnas inferiores: Checklist + BIM (izq) | Finanzas + Comps (der)
-    # ---------------------------------------------------------------------------
     col_left, col_right = st.columns([1.0, 1.35], gap="large")
 
     with col_left:
         st.subheader("🛡️ Checklist Técnico Eliminatorio")
         st.caption(
-            "Cualquier criterio marcado en **Falla** dispara un veredicto **NO-GO automático**. "
-            "Las evidencias se extraen automáticamente del PDF/texto UDO cargado."
+            "Cualquier criterio en **Falla** dispara un veredicto **NO-GO automático**. "
+            "Evidencias extraídas del documento UDO cargado."
         )
 
         status_options = ["Cumple", "Por verificar", "Falla"]
@@ -3344,7 +3790,7 @@ with tab_audit:
                 checklist_states[key] = selected
 
             st.markdown(
-                f"<div class='evidence-box'><strong>Evidencia UDO ({udo_source_name}):</strong> {analysis['evidence']}</div>",
+                f"<div class='evidence-box'><strong>Evidencia UDO ({html.escape(udo_source_name)}):</strong> {html.escape(analysis['evidence'])}</div>",
                 unsafe_allow_html=True,
             )
 
@@ -3353,7 +3799,7 @@ with tab_audit:
                 st.text_area(
                     "Contenido UDO",
                     value=udo_text,
-                    height=240,
+                    height=220,
                     disabled=True,
                     label_visibility="collapsed",
                 )
@@ -3370,13 +3816,13 @@ with tab_audit:
 
         b1, b2, b3 = st.columns(3)
         b1.metric(
-            "SPI (4D Cronograma)",
+            "SPI (4D)",
             f"{bim['spi']:.2f}",
             delta="OK" if bim["spi"] >= 0.95 else ("Alerta" if bim["spi"] >= 0.90 else "Crítico"),
             delta_color="normal" if bim["spi"] >= 0.95 else "inverse",
         )
         b2.metric(
-            "CPI (5D Presupuesto)",
+            "CPI (5D)",
             f"{bim['cpi']:.2f}",
             delta="OK" if bim["cpi"] >= 0.95 else ("Alerta" if bim["cpi"] >= 0.90 else "Crítico"),
             delta_color="normal" if bim["cpi"] >= 0.95 else "inverse",
@@ -3384,7 +3830,7 @@ with tab_audit:
         b3.metric(
             "Seguimiento 360°",
             str(bim["visual_360_weekly"]),
-            delta="Semanal activo" if bim["visual_360_weekly"] == "Sí" else "Sin captura 360°",
+            delta="Semanal activo" if bim["visual_360_weekly"] == "Sí" else "Sin captura",
             delta_color="off",
         )
 
@@ -3442,21 +3888,17 @@ with tab_audit:
         m1, m2, m3 = st.columns(3)
         m1.metric("Costo Total", f"${fin['total_cost']:,.0f}", delta=f"Financ. ${fin['monthly_financing_cost']:,.0f}/mes", delta_color="off")
         m2.metric("Utilidad Neta", f"${fin['net_profit']:,.0f}", delta=f"Net ROI {fin['net_roi_pct']:.1f}%")
-        m3.metric(
-            "Valor Residual del Suelo",
-            f"${fin['residual_land_value']:,.0f}",
-            delta=f"{fin['land_spread']:+,.0f} vs Asking",
-        )
+        m3.metric("Valor Residual del Suelo", f"${fin['residual_land_value']:,.0f}", delta=f"{fin['land_spread']:+,.0f} vs Asking")
 
         c1, c2, c3 = st.columns(3)
         c1.metric(
-            "Tiempo de Construcción",
+            "Tiempo Construcción",
             f"{fin['construction_months']:.1f} meses",
             delta=f"Fases: {phase_permits_design:.1f}m / {phase_shell:.1f}m / {phase_finishes:.1f}m",
             delta_color="off",
         )
         c2.metric(
-            "Ciclo Total de Capital",
+            "Ciclo Total Capital",
             f"{fin['capital_cycle_months']:.2f} meses",
             delta=f"{fin['construction_months']:.1f}m obra + {fin['dom_months']:.2f}m DOM",
             delta_color="off",
@@ -3484,14 +3926,10 @@ with tab_audit:
         ).set_index("Rubro")
         st.bar_chart(chart_df, height=200)
 
-        # -----------------------------------------------------------------------
-        # Simulador de Estrés y Plan B (4 escenarios simultáneos + Precio Techo)
-        # -----------------------------------------------------------------------
         st.markdown("---")
         st.subheader("🧪 Simulador de Estrés y Plan B")
         st.caption(
-            f"Sensibilidad simultánea bajo **{financing_model}** (incluyendo Site Work ${site_work_costs:,.0f}) "
-            "manteniendo Checklist Técnico, liquidez y gobernanza BIM actuales."
+            f"Sensibilidad simultánea bajo **{financing_model}** (incluyendo Site Work ${site_work_costs:,.0f})."
         )
 
         stress_specs = [
@@ -3597,18 +4035,20 @@ with tab_audit:
         else:
             discount_pct = (abs(diff_vs_asking) / asking_price * 100.0) if asking_price > 0 else 0.0
             action_note = (
-                f"Para sostener Net ROI ≥ {target_roi_floor:.0f}% en este escenario, debes negociar un descuento mínimo de "
+                f"Para sostener Net ROI ≥ {target_roi_floor:.0f}% en este escenario, negocia un descuento mínimo de "
                 f"<strong>${abs(diff_vs_asking):,.0f} ({discount_pct:.1f}%)</strong> sobre el Asking Price actual (${asking_price:,.0f})."
             )
 
         st.markdown(
-            f"""
-            <div class="{box_cls}">
-                <div class="ceiling-title">🎯 Precio Techo de Oferta — {selected_stress_sc} (Net ROI ≥ {target_roi_floor:.0f}%)</div>
-                <div class="ceiling-price">${max(ceiling_val, 0.0):,.0f} USD</div>
-                <div class="ceiling-detail">{action_note}</div>
-            </div>
-            """,
+            _clean_html(
+                f"""
+                <div class="{box_cls}">
+                    <div class="ceiling-title">🎯 Precio Techo de Oferta — {html.escape(selected_stress_sc)} (Net ROI ≥ {target_roi_floor:.0f}%)</div>
+                    <div class="ceiling-price">${max(ceiling_val, 0.0):,.0f} USD</div>
+                    <div class="ceiling-detail">{action_note}</div>
+                </div>
+                """
+            ),
             unsafe_allow_html=True,
         )
 
@@ -3642,7 +4082,7 @@ with tab_audit:
             liq2.metric(
                 "Meses de Inventario (MSI)",
                 f"{market['msi']:.2f}",
-                delta=str(market["active_source"]) if market["active_source"] == "CSV (columna msi)" else f"{market['active_count']} activos ({market['active_source']})",
+                delta=str(market["active_source"]) if market["active_source"] == "CSV (columna msi)" else f"{market['active_count']} activos",
                 delta_color="off",
             )
             liq3.metric("Sale-to-List Ratio", f"{market['sale_to_list_pct']:.1f}%")
@@ -3681,10 +4121,7 @@ with tab_audit:
                 key=comps_editor_key,
             )
 
-
-    # ---------------------------------------------------------------------------
-    # Render final del Semáforo Superior y Fila de 5 Tarjetas KPI
-    # ---------------------------------------------------------------------------
+    # Render final del Semáforo Superior y 5 Tarjetas KPI de Auditoría
     verdict, css_class, reasons = evaluate_verdict(
         checklist_states=checklist_states,
         market=market,
@@ -3694,11 +4131,7 @@ with tab_audit:
         max_dom=int(max_dom),
     )
 
-    verdict_icons = {
-        "GO": "🟢",
-        "PRECAUCIÓN": "🟡",
-        "NO-GO": "🔴",
-    }
+    verdict_icons = {"GO": "🟢", "PRECAUCIÓN": "🟡", "NO-GO": "🔴"}
     verdict_subtitles = {
         "GO": "Oportunidad viable bajo criterios técnicos, financieros, de liquidez y gobernanza BIM (ISO 19650).",
         "PRECAUCIÓN": "Sin bloqueos eliminatorios absolutos, pero presenta alertas en precio, plazo, mercado o control BIM 4D/5D.",
@@ -3706,101 +4139,106 @@ with tab_audit:
     }
 
     with verdict_container:
-        reasons_html = "".join(f"<li>{r}</li>" for r in reasons)
+        reasons_html = "".join(f"<li>{html.escape(str(r))}</li>" for r in reasons)
         st.markdown(
-            f"""
-            <div class="verdict-banner {css_class}">
-                <div class="verdict-title">{verdict_icons[verdict]} VEREDICTO: {verdict}</div>
-                <div class="verdict-subtitle">{verdict_subtitles[verdict]}</div>
-                <ul class="verdict-reasons">{reasons_html}</ul>
-            </div>
-            """,
+            _clean_html(
+                f"""
+                <div class="verdict-banner {css_class}">
+                    <div class="verdict-title">{verdict_icons[verdict]} VEREDICTO AUDITORÍA: {verdict}</div>
+                    <div class="verdict-subtitle">{verdict_subtitles[verdict]}</div>
+                    <ul class="verdict-reasons">{reasons_html}</ul>
+                </div>
+                """
+            ),
             unsafe_allow_html=True,
         )
 
     with kpi_container:
         k1, k2, k3, k4, k5 = st.columns(5)
 
-        # Tarjeta 1: ARV
         with k1:
             st.markdown(
-                f"""
-                <div class="kpi-card">
-                    <div class="kpi-label">ARV Estimado</div>
-                    <div class="kpi-value">${fin['arv']:,.0f}</div>
-                    <div class="kpi-delta-neutral">{sqft_buildable:,.0f} sqft × ${market['avg_price_per_sqft']:,.2f}/sqft</div>
-                </div>
-                """,
+                _clean_html(
+                    f"""
+                    <div class="kpi-card">
+                        <div class="kpi-label">ARV Estimado</div>
+                        <div class="kpi-value">${fin['arv']:,.0f}</div>
+                        <div class="kpi-delta-neutral">{sqft_buildable:,.0f} sqft × ${market['avg_price_per_sqft']:,.2f}/sqft</div>
+                    </div>
+                    """
+                ),
                 unsafe_allow_html=True,
             )
 
-        # Tarjeta 2: Net ROI + ROI Anualizado
         roi_diff = fin["net_roi_pct"] - min_net_roi_pct
         roi_cls = "kpi-delta-pos" if roi_diff >= 0 else ("kpi-delta-warn" if roi_diff >= -5 else "kpi-delta-neg")
         with k2:
             st.markdown(
-                f"""
-                <div class="kpi-card">
-                    <div class="kpi-label">Net ROI / Anualizado</div>
-                    <div class="kpi-value">{fin['net_roi_pct']:.1f}%</div>
-                    <div class="kpi-subvalue">Anualizado: {fin['annualized_roi_pct']:.1f}%</div>
-                    <div class="{roi_cls}">{roi_diff:+.1f} pp vs mín ({min_net_roi_pct:.1f}%)</div>
-                </div>
-                """,
+                _clean_html(
+                    f"""
+                    <div class="kpi-card">
+                        <div class="kpi-label">Net ROI / Anualizado</div>
+                        <div class="kpi-value">{fin['net_roi_pct']:.1f}%</div>
+                        <div class="kpi-subvalue">Anualizado: {fin['annualized_roi_pct']:.1f}%</div>
+                        <div class="{roi_cls}">{roi_diff:+.1f} pp vs mín ({min_net_roi_pct:.1f}%)</div>
+                    </div>
+                    """
+                ),
                 unsafe_allow_html=True,
             )
 
-        # Tarjeta 3: Valor Residual vs Asking Price
         spread = fin["land_spread"]
         spread_cls = "kpi-delta-pos" if spread >= 0 else "kpi-delta-neg"
         spread_label = f"Margen +${spread:,.0f}" if spread >= 0 else f"Sobreprecio ${abs(spread):,.0f}"
         with k3:
             st.markdown(
-                f"""
-                <div class="kpi-card">
-                    <div class="kpi-label">Valor Residual vs. Asking</div>
-                    <div class="kpi-value">${fin['residual_land_value']:,.0f}</div>
-                    <div class="{spread_cls}">Asking ${asking_price:,.0f} • {spread_label}</div>
-                </div>
-                """,
+                _clean_html(
+                    f"""
+                    <div class="kpi-card">
+                        <div class="kpi-label">Valor Residual vs. Asking</div>
+                        <div class="kpi-value">${fin['residual_land_value']:,.0f}</div>
+                        <div class="{spread_cls}">Asking ${asking_price:,.0f} • {spread_label}</div>
+                    </div>
+                    """
+                ),
                 unsafe_allow_html=True,
             )
 
-        # Tarjeta 4: Ciclo de Capital & DOM
         avg_dom_val = float(market["avg_dom"])
         dom_diff = avg_dom_val - max_dom
         dom_cls = "kpi-delta-pos" if dom_diff <= 0 else ("kpi-delta-warn" if avg_dom_val <= max_dom * 1.5 else "kpi-delta-neg")
         with k4:
             st.markdown(
-                f"""
-                <div class="kpi-card">
-                    <div class="kpi-label">Ciclo Capital &amp; DOM</div>
-                    <div class="kpi-value">{fin['capital_cycle_months']:.1f} meses</div>
-                    <div class="kpi-subvalue">DOM: {avg_dom_val:.1f} d (máx {max_dom} d)</div>
-                    <div class="{dom_cls}">Obra {fin['construction_months']:.1f}m • MSI {market['msi']:.1f}m • S/L {market['sale_to_list_pct']:.1f}%</div>
-                </div>
-                """,
+                _clean_html(
+                    f"""
+                    <div class="kpi-card">
+                        <div class="kpi-label">Ciclo Capital &amp; DOM</div>
+                        <div class="kpi-value">{fin['capital_cycle_months']:.1f} meses</div>
+                        <div class="kpi-subvalue">DOM: {avg_dom_val:.1f} d (máx {max_dom} d)</div>
+                        <div class="{dom_cls}">Obra {fin['construction_months']:.1f}m • MSI {market['msi']:.1f}m • S/L {market['sale_to_list_pct']:.1f}%</div>
+                    </div>
+                    """
+                ),
                 unsafe_allow_html=True,
             )
 
-        # Tarjeta 5: Salud BIM (4D/5D)
         with k5:
             st.markdown(
-                f"""
-                <div class="kpi-card">
-                    <div class="kpi-label">Salud BIM (4D/5D)</div>
-                    <div class="kpi-value">{bim['status']}</div>
-                    <div class="kpi-subvalue">{bim['lod_target']} • 360°: {bim['visual_360_weekly']}</div>
-                    <div class="{bim['kpi_delta_cls']}">SPI {bim['spi']:.2f} • CPI {bim['cpi']:.2f} • Clash {bim['clash_resolved_pct']:.0f}%</div>
-                </div>
-                """,
+                _clean_html(
+                    f"""
+                    <div class="kpi-card">
+                        <div class="kpi-label">Salud BIM (4D/5D)</div>
+                        <div class="kpi-value">{bim['status']}</div>
+                        <div class="kpi-subvalue">{bim['lod_target']} • 360°: {bim['visual_360_weekly']}</div>
+                        <div class="{bim['kpi_delta_cls']}">SPI {bim['spi']:.2f} • CPI {bim['cpi']:.2f} • Clash {bim['clash_resolved_pct']:.0f}%</div>
+                    </div>
+                    """
+                ),
                 unsafe_allow_html=True,
             )
 
-    # ---------------------------------------------------------------------------
-    # Barra de Acciones: Guardar en Pipeline + Exportar Ficha Ejecutiva (.md / .html)
-    # ---------------------------------------------------------------------------
-    lot_label_clean = (rc_address.strip() if rc_address.strip() else udo_source_name)
+    # Barra de Acciones: Guardar en Pipeline + Supabase y Exportar Ficha Ejecutiva (.md / .html)
+    lot_label_clean = rc_address.strip() if rc_address.strip() else udo_source_name
     slug_name = re.sub(r"[^A-Za-z0-9]+", "_", lot_label_clean).strip("_").lower()[:45] or "lote_terravision"
     today_tag = dt.date.today().isoformat()
 
@@ -3851,7 +4289,7 @@ with tab_audit:
         st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
         act1, act2, act3 = st.columns(3)
         with act1:
-            if st.button("💾 Guardar lote en Pipeline", width="stretch", key="save_pipeline_btn"):
+            if st.button("💾 Guardar en Pipeline y Nube", width="stretch", type="primary", key="save_pipeline_btn"):
                 now_stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
                 save_lot_to_pipeline(
                     {
@@ -3889,13 +4327,13 @@ with tab_audit:
                         "veredicto": normalize_veredicto(verdict),
                         "ruta_expediente": override_exp_path or f"auditoria::{lot_label_clean}::{financing_model}",
                         "notas_agente": (
-                            f"Auditado en Pestaña 2 • ARV ${fin['arv']:,.0f} • Site Work ${site_work_costs:,.0f} • "
+                            f"Auditado en Modo Experto • ARV ${fin['arv']:,.0f} • Site Work ${site_work_costs:,.0f} • "
                             f"ROI Anual {fin['annualized_roi_pct']:.1f}% • BIM {bim['status']}."
                         ),
                     }
                 )
                 st.session_state["_pipeline_saved_msg"] = (
-                    f"Lote '{lot_label_clean}' guardado en /data/pipeline_lotes.csv y en /data/terravision.db."
+                    f"✅ Lote '{lot_label_clean}' guardado en la nube y en /data/pipeline_lotes.csv."
                 )
                 st.rerun()
         with act2:
@@ -3915,24 +4353,16 @@ with tab_audit:
                 mime="text/html",
                 width="stretch",
                 key="download_exec_html_btn",
-                help="Abre el archivo en tu navegador y usa el botón Imprimir / Guardar como PDF.",
+                help="Abre el archivo en tu navegador y usa Imprimir / Guardar como PDF.",
             )
         if "_pipeline_saved_msg" in st.session_state:
             st.success(st.session_state.pop("_pipeline_saved_msg"))
 
-
-    # ---------------------------------------------------------------------------
-    # Sección Inferior: Pipeline / Comparador de Lotes Evaluados
-    # ---------------------------------------------------------------------------
     st.markdown("---")
-    st.subheader("📂 Pipeline de Lotes Evaluados")
-
+    st.subheader("📂 Historial de Pipeline Manual")
     pipeline_df = load_pipeline_df()
     if pipeline_df.empty:
-        st.info(
-            "Aún no has guardado lotes en el pipeline. Haz clic en **💾 Guardar lote en Pipeline** "
-            "para comparar múltiples oportunidades ordenadas por Net ROI."
-        )
+        st.info("Aún no has guardado simulaciones manuales en el pipeline local.")
     else:
         pipeline_sorted = pipeline_df.copy()
         pipeline_sorted["net_roi"] = pd.to_numeric(pipeline_sorted["net_roi"], errors="coerce")
@@ -3967,3 +4397,198 @@ with tab_audit:
             if st.button("🗑️ Limpiar / Reiniciar historial", width="stretch", key="clear_pipeline_btn"):
                 clear_pipeline()
                 st.rerun()
+
+
+# ---------------------------------------------------------------------------
+# Pestaña 3: 📂 Portafolio y Radar
+# ---------------------------------------------------------------------------
+def render_portfolio_and_radar_tab(all_opps_df: pd.DataFrame, cfo_df: pd.DataFrame) -> None:
+    if "_audit_loaded_banner" in st.session_state:
+        st.success(st.session_state.pop("_audit_loaded_banner"))
+
+    # Filtros simples arriba: País, Tipo de Proyecto, Veredicto
+    f1, f2, f3 = st.columns([1.0, 1.45, 1.0], gap="medium")
+    with f1:
+        sel_paises = st.multiselect(
+            "🌍 País",
+            options=PAISES_VALIDOS,
+            default=PAISES_VALIDOS,
+            format_func=lambda p: PAIS_DISPLAY.get(p, p),
+            key="portfolio_filter_pais",
+        )
+    with f2:
+        sel_tipos = st.multiselect(
+            "🏗️ Tipo de Proyecto",
+            options=VERTICALES_OPCIONES,
+            default=VERTICALES_OPCIONES,
+            format_func=lambda v: VERTICAL_DISPLAY.get(v, v),
+            key="portfolio_filter_tipo",
+        )
+    with f3:
+        sel_veredictos = st.multiselect(
+            "🚦 Veredicto",
+            options=VEREDICTOS_VALIDOS,
+            default=VEREDICTOS_VALIDOS,
+            key="portfolio_filter_veredicto",
+        )
+
+    if cfo_df.empty:
+        filtered_df = cfo_df.copy()
+    else:
+        norm_verts = cfo_df["vertical"].map(lambda v: normalize_vertical(str(v)))
+        mask = (
+            cfo_df["pais"].isin(sel_paises)
+            & norm_verts.isin(sel_tipos)
+            & cfo_df["veredicto"].isin(sel_veredictos)
+        )
+        filtered_df = cfo_df.loc[mask].reset_index(drop=True)
+
+    badge_map = {"GO": "🟢 GO", "REVISAR": "🟡 REVISAR", "NO-GO": "🔴 NO-GO"}
+
+    if filtered_df.empty:
+        st.info(
+            "No hay proyectos que coincidan con los filtros seleccionados. "
+            "Ajusta los filtros de arriba o sube nuevos lotes en **➕ Subir Nuevo Lote**."
+        )
+    else:
+        st.caption(f"Mostrando **{len(filtered_df)}** proyecto(s) ordenados por Score CFO y prioridad GO.")
+
+        table_df = pd.DataFrame(
+            {
+                "Veredicto": filtered_df["veredicto"].map(lambda v: badge_map.get(str(v), str(v))),
+                "Score CFO": pd.to_numeric(filtered_df["score_cfo"], errors="coerce"),
+                "Proyecto": filtered_df["nombre_lote"].astype(str),
+                "País": filtered_df["pais"].map(lambda p: PAIS_DISPLAY.get(str(p), str(p))),
+                "Tipo": filtered_df["vertical"].map(lambda v: VERTICAL_DISPLAY.get(str(v), str(v))),
+                "Capital": pd.to_numeric(filtered_df["capital_requerido"], errors="coerce"),
+                "Rentabilidad": pd.to_numeric(filtered_df["rentabilidad_principal"], errors="coerce"),
+            }
+        )
+
+        st.dataframe(
+            table_df,
+            column_config={
+                "Veredicto": st.column_config.TextColumn("Veredicto", width="small"),
+                "Score CFO": st.column_config.NumberColumn("Score CFO", format="%.1f", width="small"),
+                "Proyecto": st.column_config.TextColumn("Proyecto", width="large"),
+                "País": st.column_config.TextColumn("País", width="small"),
+                "Tipo": st.column_config.TextColumn("Tipo", width="medium"),
+                "Capital": st.column_config.NumberColumn("Capital", format="$%,.0f", width="small"),
+                "Rentabilidad": st.column_config.NumberColumn("Rentabilidad", format="%.1f%%", width="small"),
+            },
+            width="stretch",
+            hide_index=True,
+        )
+
+        # Selector para ver la ficha detallada
+        st.markdown("<div style='height: 0.65rem;'></div>", unsafe_allow_html=True)
+        opp_records = filtered_df.to_dict("records")
+        opp_labels = [
+            f"{badge_map.get(str(r['veredicto']), r['veredicto'])}  |  Score {float(r['score_cfo']):.1f}  —  "
+            f"{r['nombre_lote']} ({PAIS_DISPLAY.get(str(r['pais']), r['pais'])} · {VERTICAL_DISPLAY.get(str(r['vertical']), r['vertical'])})"
+            for r in opp_records
+        ]
+        sel_idx = st.selectbox(
+            "🔎 Selecciona un proyecto para ver su ficha detallada",
+            options=list(range(len(opp_records))),
+            format_func=lambda i: opp_labels[i],
+            key="portfolio_selected_idx",
+        )
+        sel_opp = opp_records[sel_idx]
+        sel_pais = PAIS_DISPLAY.get(str(sel_opp["pais"]), str(sel_opp["pais"]))
+        sel_tipo = VERTICAL_DISPLAY.get(str(sel_opp["vertical"]), str(sel_opp["vertical"]))
+        sel_verd = str(sel_opp["veredicto"])
+        sel_notes = str(sel_opp.get("notas_agente") or "").strip() or "Sin notas adicionales registradas."
+        sel_source = str(sel_opp.get("ruta_expediente") or "Registro en la nube")
+
+        st.markdown(
+            _clean_html(
+                f"""
+                <div class="tv-glass">
+                    <div class="tv-pill-row">
+                        {_verdict_badge_html(sel_verd)}
+                        <span class="tv-badge tv-badge-score">Score CFO: {float(sel_opp['score_cfo']):.1f} / 100</span>
+                        <span class="tv-badge tv-badge-meta">🌍 {html.escape(sel_pais)}</span>
+                        <span class="tv-badge tv-badge-meta">🏗️ {html.escape(sel_tipo)}</span>
+                    </div>
+                    <div class="tv-winner-name" style="font-size:1.45rem;">{html.escape(str(sel_opp['nombre_lote']))}</div>
+                    <div style="font-size:0.88rem;color:#94A3B8;margin-bottom:0.4rem;">
+                        Modelo: <strong style="color:#E2E8F0;">{html.escape(str(sel_opp.get('modelo_financiero') or 'Estándar'))}</strong>
+                        &nbsp;·&nbsp; Ingreso: {html.escape(str(sel_opp.get('fecha_ingesta') or '—'))}
+                    </div>
+                    <div class="tv-detail-grid">
+                        <div class="tv-detail-box">
+                            <div class="tv-detail-lbl">💵 Capital Necesario</div>
+                            <div class="tv-detail-val" style="color:#00F5FF;">${float(sel_opp['capital_requerido']):,.0f}</div>
+                        </div>
+                        <div class="tv-detail-box">
+                            <div class="tv-detail-lbl">🏷️ Precio Terreno (Asking)</div>
+                            <div class="tv-detail-val">${float(sel_opp['asking_price']):,.0f}</div>
+                        </div>
+                        <div class="tv-detail-box">
+                            <div class="tv-detail-lbl">📈 Rentabilidad (ROI)</div>
+                            <div class="tv-detail-val" style="color:#00FF9D;">{float(sel_opp['cfo_roi']):.1f}%</div>
+                        </div>
+                        <div class="tv-detail-box">
+                            <div class="tv-detail-lbl">🚀 Retorno Capital (ROE)</div>
+                            <div class="tv-detail-val" style="color:#00FF9D;">{float(sel_opp['cfo_roe']):.1f}%</div>
+                        </div>
+                        <div class="tv-detail-box">
+                            <div class="tv-detail-lbl">⏱️ Tiempo Estimado</div>
+                            <div class="tv-detail-val" style="color:#C084FC;">{float(sel_opp['cfo_cycle_months']):.1f} meses</div>
+                        </div>
+                        <div class="tv-detail-box">
+                            <div class="tv-detail-lbl">🎯 Precio Techo Oferta</div>
+                            <div class="tv-detail-val">${float(sel_opp['precio_techo']):,.0f}</div>
+                        </div>
+                    </div>
+                    <div style="font-size:0.9rem;color:#E2E8F0;line-height:1.5;margin-top:0.5rem;">
+                        <strong style="color:#00F5FF;">🤖 Resumen del Agente:</strong> {html.escape(sel_notes)}
+                    </div>
+                    <div style="font-size:0.8rem;color:#94A3B8;margin-top:0.35rem;">
+                        📁 Fuente: <code>{html.escape(sel_source)}</code>
+                    </div>
+                </div>
+                """
+            ),
+            unsafe_allow_html=True,
+        )
+
+        act_l, act_r = st.columns([1.4, 2.6])
+        with act_l:
+            if st.button(
+                "⚙️ Cargar en Modo Experto y Auditoría",
+                width="stretch",
+                key="portfolio_load_expert_btn",
+            ):
+                st.session_state["_pending_audit_load"] = sel_opp
+                st.rerun()
+
+    # Todos los parámetros técnicos avanzados y auditoría profunda ocultos por defecto en Expander
+    st.markdown("<div style='height: 0.9rem;'></div>", unsafe_allow_html=True)
+    expand_expert = bool(st.session_state.pop("_expand_expert_mode", False))
+    with st.expander("⚙️ Modo Experto y Auditoría Profunda", expanded=expand_expert):
+        render_expert_audit_section()
+
+
+# ---------------------------------------------------------------------------
+# Ensamblaje Principal de la Aplicación
+# ---------------------------------------------------------------------------
+all_opps_df = list_oportunidades()
+cfo_ranked_df = compute_cfo_ranking(all_opps_df)
+
+render_clean_sidebar(all_opps_df)
+render_hero_banner()
+
+tab_best, tab_upload, tab_portfolio = st.tabs(
+    ["🏆 Mejor Inversión", "➕ Subir Nuevo Lote", "📂 Portafolio y Radar"]
+)
+
+with tab_best:
+    render_best_investment_tab(all_opps_df, cfo_ranked_df)
+
+with tab_upload:
+    render_upload_tab()
+
+with tab_portfolio:
+    render_portfolio_and_radar_tab(all_opps_df, cfo_ranked_df)

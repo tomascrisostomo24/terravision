@@ -1,2 +1,10 @@
 [browser]
 gatherUsageStats = false
+
+[theme]
+base = "dark"
+primaryColor = "#00F5FF"
+backgroundColor = "#070B14"
+secondaryBackgroundColor = "#0D1326"
+textColor = "#F1F5F9"
+font = "sans serif"
