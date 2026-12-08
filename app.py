@@ -2973,6 +2973,33 @@ def render_clean_sidebar(all_opps_df: pd.DataFrame) -> None:
                 for warn in (drive_fb.get("warnings") or [])[:3]:
                     st.warning(f"⚠️ {warn}")
 
+                visible_files = drive_fb.get("visible_files") or []
+                used_fallback = bool(drive_fb.get("used_fallback_query", False))
+                folder_err = drive_fb.get("folder_query_error")
+                sa_email = str(drive_fb.get("service_account_email") or "")
+
+                if used_fallback or total_in_folder == 0:
+                    if folder_err:
+                        st.caption(f"🔎 Consulta por carpeta falló; se usó búsqueda general `trashed = false`.")
+                    with st.expander(
+                        f"👁️ Archivos visibles para el agente ({len(visible_files)})",
+                        expanded=(total_in_folder == 0),
+                    ):
+                        if not visible_files:
+                            st.caption(
+                                "La cuenta de servicio no ve ningún archivo en Google Drive. "
+                                f"Verifica haber compartido la carpeta con `{sa_email or 'la service account'}`."
+                            )
+                        else:
+                            for vf in visible_files[:20]:
+                                in_f = "✅ En carpeta" if vf.get("in_target_folder") else "📁 Otra ubicación"
+                                parents_str = ", ".join(vf.get("parents") or []) or "sin parent"
+                                st.caption(
+                                    f"• **{vf.get('name')}** ({in_f}) — `{vf.get('mimeType')}` | parents: `{parents_str}`"
+                                )
+                            if len(visible_files) > 20:
+                                st.caption(f"…y {len(visible_files) - 20} archivo(s) más.")
+
 
 # ---------------------------------------------------------------------------
 # Pestaña 1: 🏆 Mejor Inversión (Vista Ejecutiva y Humana)

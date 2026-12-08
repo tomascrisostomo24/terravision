@@ -35,7 +35,8 @@ from db_store import (
     upsert_oportunidad,
 )
 
-DRIVE_INBOX_FOLDER_ID = "1gVv2lzK-ipMBoBOQyckGg2aB5hVBEtwM"
+DRIVE_FOLDER_ID = "1gVv2lzK-ipMBoBOQyckGg2aB5hVBEtwM".strip()
+DRIVE_INBOX_FOLDER_ID = DRIVE_FOLDER_ID
 DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
 GEMINI_MODELS = ("gemini-2.5-flash", "gemini-2.0-flash")
 MAX_PDF_INLINE_BYTES = 15 * 1024 * 1024  # 15 MB para envío binario directo a Gemini
@@ -198,33 +199,94 @@ def _build_drive_service(sa_info: Dict[str, Any]):
     return build("drive", "v3", credentials=creds, cache_discovery=False)
 
 
-def list_drive_inbox_files(service, folder_id: str = DRIVE_INBOX_FOLDER_ID) -> List[Dict[str, Any]]:
-    """Lista todos los archivos PDF, CSV y Google Docs dentro de la carpeta de Drive indicada."""
-    files: List[Dict[str, Any]] = []
+def _run_drive_list_query(service, query: str) -> List[Dict[str, Any]]:
+    """Ejecuta files().list en Google Drive personal (sin flags de Shared Drives)."""
+    items: List[Dict[str, Any]] = []
     page_token: Optional[str] = None
-    query = f"'{folder_id}' in parents and trashed = false"
-
     while True:
         resp = (
             service.files()
             .list(
                 q=query,
-                fields="nextPageToken, files(id, name, mimeType, modifiedTime, size)",
+                fields="nextPageToken, files(id, name, mimeType, parents, modifiedTime, size)",
                 pageSize=100,
                 pageToken=page_token,
-                supportsAllDrives=True,
-                includeItemsFromAllDrives=True,
             )
             .execute()
         )
-        for item in resp.get("files", []):
-            if _is_supported_drive_file(item):
-                files.append(item)
+        items.extend(resp.get("files", []))
         page_token = resp.get("nextPageToken")
         if not page_token:
             break
+    return items
 
-    return files
+
+def list_drive_inbox_files(
+    service, folder_id: str = DRIVE_FOLDER_ID
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """
+    Lista los archivos PDF, CSV y Google Docs dentro de la carpeta personal de Drive.
+    Si la consulta directa por carpeta falla (p. ej. HttpError 404) o devuelve vacío,
+    ejecuta una consulta general `q="trashed = false"` para listar todos los archivos
+    visibles para la cuenta de servicio y filtrar por `folder_id` en `parents`.
+    """
+    clean_folder_id = str(folder_id or DRIVE_FOLDER_ID).strip()
+    diag: Dict[str, Any] = {
+        "folder_id": clean_folder_id,
+        "used_fallback_query": False,
+        "folder_query_error": None,
+        "visible_files": [],
+    }
+
+    direct_items: List[Dict[str, Any]] = []
+    matched_files: List[Dict[str, Any]] = []
+
+    try:
+        direct_query = f"'{clean_folder_id}' in parents and trashed = false"
+        direct_items = _run_drive_list_query(service, direct_query)
+        matched_files = [item for item in direct_items if _is_supported_drive_file(item)]
+    except Exception as exc:
+        diag["folder_query_error"] = str(exc)
+
+    if matched_files:
+        diag["visible_files"] = [
+            {
+                "id": str(it.get("id") or ""),
+                "name": str(it.get("name") or ""),
+                "mimeType": str(it.get("mimeType") or ""),
+                "parents": list(it.get("parents") or []),
+                "in_target_folder": True,
+                "supported": _is_supported_drive_file(it),
+            }
+            for it in direct_items
+        ]
+        return matched_files, diag
+
+    # Fallback general: listar todos los archivos visibles para la Service Account y filtrar por parents
+    diag["used_fallback_query"] = True
+    all_visible = _run_drive_list_query(service, "trashed = false")
+
+    visible_summary: List[Dict[str, Any]] = []
+    fallback_matched: List[Dict[str, Any]] = []
+    for item in all_visible:
+        parents = [str(p).strip() for p in (item.get("parents") or [])]
+        in_target = clean_folder_id in parents
+        supported = _is_supported_drive_file(item)
+        visible_summary.append(
+            {
+                "id": str(item.get("id") or ""),
+                "name": str(item.get("name") or ""),
+                "mimeType": str(item.get("mimeType") or ""),
+                "parents": parents,
+                "in_target_folder": in_target,
+                "supported": supported,
+            }
+        )
+        if in_target and supported:
+            fallback_matched.append(item)
+
+    diag["visible_files"] = visible_summary
+    return fallback_matched, diag
 
 
 def _download_request_bytes(request) -> bytes:
@@ -267,7 +329,7 @@ def download_drive_file_content(service, file_meta: Dict[str, Any]) -> Tuple[Opt
         text = raw.decode("utf-8", errors="replace").strip()
         return None, text, "text/plain"
 
-    req = service.files().get_media(fileId=file_id, supportsAllDrives=True)
+    req = service.files().get_media(fileId=file_id)
     raw = _download_request_bytes(req)
 
     if mime == PDF_MIME or name.endswith(".pdf"):
@@ -637,22 +699,27 @@ def _build_supabase_record(
 # ---------------------------------------------------------------------------
 # Punto de entrada principal del agente autónomo
 # ---------------------------------------------------------------------------
-def sync_drive_inbox_with_gemini(folder_id: str = DRIVE_INBOX_FOLDER_ID) -> Dict[str, Any]:
+def sync_drive_inbox_with_gemini(folder_id: str = DRIVE_FOLDER_ID) -> Dict[str, Any]:
     """
     Ejecuta el ciclo completo del agente autónomo:
     Google Drive (TERRAVISION-INBOX) -> Gemini API -> Score CFO -> Supabase (sin duplicados por nombre de archivo).
     """
     init_db()
+    clean_folder_id = str(folder_id or DRIVE_FOLDER_ID).strip()
     result: Dict[str, Any] = {
         "ok": False,
         "error": None,
-        "folder_id": folder_id,
+        "folder_id": clean_folder_id,
         "total_in_folder": 0,
         "files_read": 0,
         "files_skipped": 0,
         "lots_saved": 0,
         "saved_lots": [],
         "warnings": [],
+        "visible_files": [],
+        "used_fallback_query": False,
+        "folder_query_error": None,
+        "service_account_email": "",
         "backend": get_backend_status().get("mode", "SQLite"),
     }
 
@@ -663,6 +730,7 @@ def sync_drive_inbox_with_gemini(folder_id: str = DRIVE_INBOX_FOLDER_ID) -> Dict
             "(ni en la variable de entorno `GCP_SERVICE_ACCOUNT`)."
         )
         return result
+    result["service_account_email"] = str(sa_info.get("client_email") or "")
 
     gemini_key = load_gemini_api_key()
     if not gemini_key:
@@ -679,10 +747,13 @@ def sync_drive_inbox_with_gemini(folder_id: str = DRIVE_INBOX_FOLDER_ID) -> Dict
         return result
 
     try:
-        drive_files = list_drive_inbox_files(drive_service, folder_id=folder_id)
+        drive_files, drive_diag = list_drive_inbox_files(drive_service, folder_id=clean_folder_id)
+        result["visible_files"] = drive_diag.get("visible_files", [])
+        result["used_fallback_query"] = bool(drive_diag.get("used_fallback_query", False))
+        result["folder_query_error"] = drive_diag.get("folder_query_error")
     except Exception as exc:
         result["error"] = (
-            f"No se pudo leer la carpeta TERRAVISION-INBOX (`{folder_id}`). "
+            f"No se pudo leer la carpeta TERRAVISION-INBOX (`{clean_folder_id}`). "
             f"Verifica que esté compartida con `{sa_info.get('client_email', 'la service account')}`. Detalle: {exc}"
         )
         return result
