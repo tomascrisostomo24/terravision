@@ -86,6 +86,39 @@ VERTICAL_CYCLE_MONTHS = {
     "Desarrollo POT": 14.0,
     "Rehabilitacion / Cambio de Uso EU": 10.0,
 }
+
+
+def format_vertical_for_country(vertical: str, pais: str) -> str:
+    """Adapta la etiqueta normativa/vertical al país real para evitar mostrar POT fuera de Colombia."""
+    vert_raw = str(vertical or "").strip()
+    pais_norm = normalize_pais(str(pais or ""))
+    vert_norm = normalize_vertical(vert_raw)
+    if vert_norm == "Desarrollo POT" or "POT" in vert_raw.upper():
+        if pais_norm == "USA":
+            return "Desarrollo UDO / Zoning"
+        if pais_norm == "España":
+            return "Desarrollo PGOU / ECUV"
+        if pais_norm == "Italia":
+            return "Desarrollo PRG / SCIA"
+    if vert_norm == "Rehabilitacion / Cambio de Uso EU" and pais_norm == "USA":
+        return "Value-Add / Rehab USA"
+    return VERTICAL_DISPLAY.get(vert_norm, vert_raw or "Build-to-Sell")
+
+
+def clean_display_title(text: str) -> str:
+    """Limpia comas o guiones colgantes al final de nombres de lotes truncados."""
+    cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
+    return cleaned.rstrip(" ,;:-")
+
+
+def build_maps_url(lot_name: str) -> str:
+    """Genera enlace directo a Google Maps / Street View a partir de la dirección o nombre del lote."""
+    query = clean_display_title(lot_name)
+    if " - " in query:
+        query = query.split(" - ", 1)[1].strip()
+    return f"https://www.google.com/maps/search/?api=1&query={urllib.parse.quote_plus(query)}"
+
+
 PIPELINE_COLUMNS = [
     "fecha",
     "direccion",
@@ -143,6 +176,7 @@ def get_secret(var_name: str, default: str = "") -> str:
 
 configure_secret_loader(get_secret)
 
+
 def is_cloud_mode() -> bool:
     """Detecta si la app corre en Streamlit Cloud o en un entorno sin acceso a G:\\Mi unidad\\TERRAVISION."""
     try:
@@ -173,7 +207,7 @@ if "_pending_audit_load" in st.session_state:
     if float(_opp.get("asking_price") or 0.0) > 0:
         st.session_state["asking_price_input"] = float(_opp["asking_price"])
     if str(_opp.get("nombre_lote") or "").strip():
-        st.session_state["rentcast_address_input"] = str(_opp["nombre_lote"]).strip()
+        st.session_state["rentcast_address_input"] = clean_display_title(str(_opp["nombre_lote"]))
     if _opp.get("pais") in PAISES_VALIDOS:
         st.session_state["audit_pais_select"] = _opp["pais"]
     _opp_vert = normalize_vertical(str(_opp.get("vertical") or ""))
@@ -183,8 +217,9 @@ if "_pending_audit_load" in st.session_state:
     if _mod in ("Preventa / CP Loan (Asset-Light)", "Spec Build Tradicional"):
         st.session_state["financing_model_mode"] = _mod
     st.session_state["_audit_loaded_banner"] = (
-        f"Proyecto **{_opp.get('nombre_lote')}** ({PAIS_DISPLAY.get(str(_opp.get('pais')), _opp.get('pais'))} • "
-        f"{VERTICAL_DISPLAY.get(str(_opp.get('vertical')), _opp.get('vertical'))}) cargado en "
+        f"Proyecto **{clean_display_title(str(_opp.get('nombre_lote')))}** "
+        f"({PAIS_DISPLAY.get(str(_opp.get('pais')), _opp.get('pais'))} • "
+        f"{format_vertical_for_country(str(_opp.get('vertical')), str(_opp.get('pais')))}) cargado en "
         "**⚙️ Modo Experto y Auditoría Profunda**."
     )
 
@@ -220,7 +255,6 @@ st.markdown(
             --tv-muted: #94A3B8;
         }
 
-        /* Fondo global oscuro profundo con halo neón sutil */
         .stApp, [data-testid="stAppViewContainer"] {
             background:
                 radial-gradient(circle at 12% 4%, rgba(0, 245, 255, 0.08) 0%, rgba(7, 11, 20, 0) 38%),
@@ -241,7 +275,6 @@ st.markdown(
             max-width: 1380px;
         }
 
-        /* Evitar textos cortados con "..." en toda la app */
         h1, h2, h3, h4, p, span, div, label,
         [data-testid="stMetricLabel"],
         [data-testid="stMetricValue"],
@@ -257,7 +290,6 @@ st.markdown(
             text-overflow: unset !important;
         }
 
-        /* Sidebar limpio y futurista */
         section[data-testid="stSidebar"] {
             background: linear-gradient(180deg, #090F1E 0%, #0D1326 60%, #080C18 100%) !important;
             border-right: 1px solid rgba(0, 245, 255, 0.18) !important;
@@ -354,7 +386,6 @@ st.markdown(
             text-shadow: 0 0 14px rgba(0, 255, 157, 0.28);
         }
 
-        /* Hero Visual Banner */
         .tv-hero {
             position: relative;
             overflow: hidden;
@@ -448,7 +479,6 @@ st.markdown(
             font-weight: 600;
         }
 
-        /* Pestañas superiores (st.tabs) */
         div[data-testid="stTabs"] button[data-baseweb="tab"] {
             background: rgba(17, 25, 40, 0.65) !important;
             border: 1px solid rgba(148, 163, 184, 0.18) !important;
@@ -481,7 +511,6 @@ st.markdown(
             margin-bottom: 1.15rem;
         }
 
-        /* Botones primarios estilo Neón */
         div.stButton > button[kind="primary"],
         div[data-testid="stFormSubmitButton"] > button[kind="primary"] {
             background: linear-gradient(135deg, #00D4FF 0%, #7C3AED 55%, #9D4EDD 100%) !important;
@@ -514,7 +543,6 @@ st.markdown(
             box-shadow: 0 0 16px rgba(0, 245, 255, 0.18) !important;
         }
 
-        /* File uploader estilo neón futurista */
         [data-testid="stFileUploaderDropzone"] {
             background: rgba(17, 25, 40, 0.78) !important;
             border: 2px dashed rgba(0, 245, 255, 0.42) !important;
@@ -527,7 +555,6 @@ st.markdown(
             box-shadow: 0 0 24px rgba(0, 245, 255, 0.16) !important;
         }
 
-        /* Formularios y Expanders Glassmorphism */
         div[data-testid="stForm"] {
             background: rgba(17, 25, 40, 0.78) !important;
             backdrop-filter: blur(16px);
@@ -547,7 +574,6 @@ st.markdown(
             color: #E2E8F0 !important;
         }
 
-        /* Tarjetas Glassmorphism Reutilizables */
         .tv-glass {
             background: rgba(17, 25, 40, 0.78);
             backdrop-filter: blur(16px);
@@ -622,6 +648,23 @@ st.markdown(
             color: #E2E8F0;
             font-weight: 600;
         }
+        .tv-map-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.35rem;
+            padding: 0.30rem 0.78rem;
+            border-radius: 999px;
+            background: rgba(0, 245, 255, 0.10);
+            border: 1px solid rgba(0, 245, 255, 0.42);
+            color: #00F5FF !important;
+            font-size: 0.80rem;
+            font-weight: 700;
+            text-decoration: none !important;
+        }
+        .tv-map-link:hover {
+            background: rgba(0, 245, 255, 0.20);
+            color: #FFFFFF !important;
+        }
 
         .tv-winner-name {
             font-family: 'Space Grotesk', 'Inter', sans-serif;
@@ -630,6 +673,8 @@ st.markdown(
             color: #FFFFFF;
             line-height: 1.2;
             margin: 0.15rem 0 0.5rem 0;
+            white-space: normal;
+            overflow-wrap: break-word;
         }
         .tv-winner-summary {
             font-size: 1.0rem;
@@ -638,7 +683,6 @@ st.markdown(
             margin: 0;
         }
 
-        /* 3 Métricas Grandes con Acentos Neón */
         .tv-big-metric {
             background: rgba(17, 25, 40, 0.80);
             backdrop-filter: blur(16px);
@@ -686,7 +730,6 @@ st.markdown(
             line-height: 1.4;
         }
 
-        /* Lista de explicación del Asesor Financiero */
         .tv-section-heading {
             font-family: 'Space Grotesk', 'Inter', sans-serif;
             font-size: 1.18rem;
@@ -718,7 +761,6 @@ st.markdown(
             color: #FFFFFF;
         }
 
-        /* Tabla limpia #1 vs #2 */
         .tv-vs-table {
             width: 100%;
             border-collapse: separate;
@@ -767,7 +809,6 @@ st.markdown(
             margin-top: 0.5rem;
         }
 
-        /* Ficha Detallada en Portafolio */
         .tv-detail-grid {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
@@ -795,7 +836,6 @@ st.markdown(
             color: #F8FAFC;
         }
 
-        /* Estilos Modo Experto y Auditoría Profunda (Dark Glassmorphism) */
         .verdict-banner {
             border-radius: 16px;
             padding: 1.35rem 1.6rem;
@@ -1036,12 +1076,10 @@ def render_hero_banner() -> None:
                         </linearGradient>
                     </defs>
 
-                    <!-- Fondo atmosférico -->
                     <rect width="1200" height="260" fill="url(#tvSky)"/>
                     <rect width="1200" height="260" fill="url(#tvGlowCyan)"/>
                     <rect width="1200" height="260" fill="url(#tvGlowViolet)"/>
 
-                    <!-- Horizonte neón y grilla de datos en perspectiva -->
                     <line x1="0" y1="196" x2="1200" y2="196" stroke="#00F5FF" stroke-opacity="0.35" stroke-width="1.2"/>
                     <g stroke="url(#tvGridFade)" stroke-width="0.9" opacity="0.72">
                         <line x1="0" y1="208" x2="1200" y2="208"/>
@@ -1056,21 +1094,17 @@ def render_hero_banner() -> None:
                         <line x1="1040" y1="196" x2="1175" y2="260"/>
                     </g>
 
-                    <!-- Silueta de ciudad inteligente y campus PropTech -->
                     <g opacity="0.92">
-                        <!-- Torre izquierda secundaria -->
                         <rect x="618" y="102" width="44" height="94" fill="url(#tvTowerGrad)" stroke="#00F5FF" stroke-opacity="0.32" stroke-width="1"/>
                         <line x1="628" y1="112" x2="652" y2="112" stroke="#00F5FF" stroke-opacity="0.55" stroke-width="1.5"/>
                         <line x1="628" y1="124" x2="652" y2="124" stroke="#00F5FF" stroke-opacity="0.38" stroke-width="1.5"/>
                         <line x1="628" y1="136" x2="652" y2="136" stroke="#A855F7" stroke-opacity="0.52" stroke-width="1.5"/>
                         <line x1="628" y1="148" x2="652" y2="148" stroke="#00F5FF" stroke-opacity="0.32" stroke-width="1.5"/>
 
-                        <!-- Complejo Data Center Modular (centro-derecha) -->
                         <rect x="680" y="122" width="128" height="74" rx="4" fill="url(#tvDataCenterGrad)" stroke="#00F5FF" stroke-opacity="0.58" stroke-width="1.3"/>
                         <rect x="692" y="134" width="30" height="48" rx="2" fill="#070E1F" stroke="#00F5FF" stroke-opacity="0.38"/>
                         <rect x="729" y="134" width="30" height="48" rx="2" fill="#070E1F" stroke="#00F5FF" stroke-opacity="0.38"/>
                         <rect x="766" y="134" width="30" height="48" rx="2" fill="#070E1F" stroke="#A855F7" stroke-opacity="0.48"/>
-                        <!-- LEDs de servidores en verde y cian neón -->
                         <line x1="697" y1="143" x2="717" y2="143" stroke="#00FF9D" stroke-width="2.2"/>
                         <line x1="697" y1="152" x2="717" y2="152" stroke="#00F5FF" stroke-width="2.2"/>
                         <line x1="697" y1="161" x2="713" y2="161" stroke="#00FF9D" stroke-width="2.2"/>
@@ -1084,7 +1118,6 @@ def render_hero_banner() -> None:
                         <line x1="771" y1="161" x2="787" y2="161" stroke="#00F5FF" stroke-width="2.2"/>
                         <line x1="771" y1="170" x2="791" y2="170" stroke="#00FF9D" stroke-width="2.2"/>
 
-                        <!-- Rascacielos insignia Terravision con exoesqueleto futurista -->
                         <polygon points="834,196 834,54 868,36 902,54 902,196" fill="url(#tvTowerGrad)" stroke="#00F5FF" stroke-opacity="0.72" stroke-width="1.4"/>
                         <line x1="868" y1="16" x2="868" y2="196" stroke="#00F5FF" stroke-opacity="0.65" stroke-width="1.4"/>
                         <line x1="834" y1="78" x2="902" y2="78" stroke="#00F5FF" stroke-opacity="0.34"/>
@@ -1095,7 +1128,6 @@ def render_hero_banner() -> None:
                         <line x1="902" y1="78" x2="834" y2="134" stroke="#A855F7" stroke-opacity="0.28"/>
                         <circle cx="868" cy="16" r="3.5" fill="#00FF9D"/>
 
-                        <!-- Torre arquitectónica violeta/cian -->
                         <rect x="922" y="76" width="58" height="120" rx="2" fill="url(#tvTowerGrad)" stroke="#A855F7" stroke-opacity="0.62" stroke-width="1.3"/>
                         <rect x="932" y="88" width="38" height="4" fill="#00F5FF" opacity="0.75"/>
                         <rect x="932" y="102" width="28" height="3" fill="#A855F7" opacity="0.75"/>
@@ -1104,14 +1136,12 @@ def render_hero_banner() -> None:
                         <rect x="932" y="144" width="38" height="3" fill="#00F5FF" opacity="0.45"/>
                         <rect x="932" y="158" width="24" height="3" fill="#A855F7" opacity="0.65"/>
 
-                        <!-- Hub logístico & solar inteligente derecha -->
                         <polygon points="1000,196 1000,136 1054,116 1138,136 1138,196" fill="url(#tvDataCenterGrad)" stroke="#00F5FF" stroke-opacity="0.46" stroke-width="1.2"/>
                         <line x1="1014" y1="152" x2="1124" y2="152" stroke="#00F5FF" stroke-opacity="0.52" stroke-width="2"/>
                         <line x1="1014" y1="168" x2="1124" y2="168" stroke="#00FF9D" stroke-opacity="0.42" stroke-width="2"/>
                         <line x1="1054" y1="116" x2="1054" y2="196" stroke="#A855F7" stroke-opacity="0.38"/>
                     </g>
 
-                    <!-- Red inteligente / arcos de fibra óptica y nodos de telemetría -->
                     <path d="M 550 175 Q 705 56 868 42 T 1140 120" fill="none" stroke="url(#tvArcGrad)" stroke-width="2" stroke-dasharray="6 5"/>
                     <path d="M 620 112 Q 775 18 952 78 T 1175 154" fill="none" stroke="#A855F7" stroke-opacity="0.62" stroke-width="1.5"/>
 
@@ -1202,7 +1232,6 @@ def _decode_pdf_hex_string(hex_str: str, cmap: Optional[Dict[int, str]]) -> str:
     if not clean:
         return ""
     if cmap:
-        # 2-byte CID (Identity-H, común en Google Docs / Skia / Word)
         if len(clean) >= 4 and len(clean) % 4 == 0:
             chars_2b = [cmap.get(int(clean[i : i + 4], 16), "") for i in range(0, len(clean), 4)]
             joined = "".join(chars_2b)
@@ -1299,7 +1328,6 @@ def extract_pdf_text(file_bytes: bytes) -> str:
     except Exception:
         pass
 
-    # Indexar objetos PDF para resolver /F# -> Font Obj -> /ToUnicode CMap
     objs: Dict[int, bytes] = {}
     for m in re.finditer(rb"(\d+)\s+0\s+obj\b(.*?)endobj", file_bytes, re.DOTALL):
         objs[int(m.group(1))] = m.group(2)
@@ -1314,7 +1342,6 @@ def extract_pdf_text(file_bytes: bytes) -> str:
         except Exception:
             return raw
 
-    # Construir mapa de /F# -> CMap ToUnicode
     font_cmaps: Dict[str, Dict[int, str]] = {}
     for body in objs.values():
         for fname_b, fobj_b in re.findall(rb"(/F\d+)\s+(\d+)\s+0\s+R", body):
@@ -1328,7 +1355,6 @@ def extract_pdf_text(file_bytes: bytes) -> str:
                         tu_stream.decode("latin-1", errors="ignore")
                     )
 
-    # Extraer texto de cada flujo de contenido
     extracted: List[str] = []
     for match in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", file_bytes, re.DOTALL):
         chunk = match.group(1)
@@ -1542,7 +1568,6 @@ def load_comparables_csv(uploaded_file, override_path: Optional[str] = None) -> 
             return ov.name, pd.read_csv(ov)
         except Exception:
             pass
-    # Prioriza el CSV de comparables más reciente en /data (excluyendo pipeline_lotes.csv)
     csv_file = _find_latest_data_file((".csv",), exclude_names=("pipeline_lotes.csv",))
     if csv_file is not None:
         df = pd.read_csv(csv_file)
@@ -1639,7 +1664,6 @@ def fetch_rentcast_comparables(
         method="GET",
     )
 
-    # Registrar consumo al disparar la solicitud real para proteger estrictamente el tope mensual
     _increment_rentcast_usage(usage)
 
     try:
@@ -1821,7 +1845,6 @@ def compute_market_metrics(
 
     filter_warnings: List[str] = []
 
-    # 1. Deduplicador automático por (sold_price, sqft), priorizando filas con year_built válido
     before_dedup = len(sold_df)
     sold_df["_has_valid_year"] = sold_df[col_year].notna() if col_year else False
     sold_df = (
@@ -1832,7 +1855,6 @@ def compute_market_metrics(
     )
     removed_dups = before_dedup - len(sold_df)
 
-    # 2. Filtro de Townhomes / Unidades (#, Unit, Apt, Suite)
     removed_units = 0
     if exclude_units and col_address:
         unit_pattern = r"(?:#|\bunit\b|\bapt\b|\bsuite\b)"
@@ -1850,7 +1872,6 @@ def compute_market_metrics(
 
     has_year_built = bool(col_year and sold_df[col_year].notna().any())
 
-    # 3. Filtro "Obra Nueva vs. Obra Nueva" (con protección ante ausencia de columna o 0 resultados)
     if only_new_build:
         if not has_year_built:
             filter_warnings.append(
@@ -1881,7 +1902,6 @@ def compute_market_metrics(
     else:
         sold_df["_sale_to_list_pct"] = 100.0
 
-    # Exclusión manual vía checkboxes `Incluir` de st.data_editor
     excluded_set = excluded_indices or set()
     included_mask = np.asarray(~sold_df.index.isin(excluded_set), dtype=bool)
     if int(included_mask.sum()) == 0:
@@ -1900,7 +1920,7 @@ def compute_market_metrics(
 
     sold_count = len(calc_df)
     visible_count = len(sold_df)
-    monthly_absorption = sold_count / 3.0  # ventana de 90 días = 3 meses
+    monthly_absorption = sold_count / 3.0
     if col_msi and calc_df[col_msi].dropna().gt(0).any():
         msi = float(calc_df[col_msi].dropna().mean())
         active_source = "CSV (columna msi)"
@@ -2010,7 +2030,6 @@ def compute_financials(
     net_profit = arv - total_cost
     net_roi_pct = (net_profit / total_cost * 100.0) if total_cost > 0 else 0.0
 
-    # Ciclo Total de Capital y ROI Anualizado
     dom_months = avg_dom / 30.0
     capital_cycle_months = construction_months + dom_months
     annualized_roi_pct = (
@@ -2020,7 +2039,6 @@ def compute_financials(
         financing_costs / construction_months if construction_months > 0 else 0.0
     )
 
-    # Valor Residual del Suelo (L_max) exacto considerando site_work_costs y f_rate ajustado al plazo
     max_total_cost = arv / (1.0 + r_min) if (1.0 + r_min) > 0 else 0.0
     residual_land_value = ((max_total_cost - closing_sales_costs) / (1.0 + f_rate)) - (
         hard_costs + site_work_costs + soft_costs
@@ -2348,7 +2366,6 @@ def evaluate_bim_health(
     nogo_reasons: List[str] = []
     caution_reasons: List[str] = []
 
-    # Desviaciones severas (NO-GO) vs críticas/moderadas (PRECAUCIÓN)
     if spi < 0.85:
         nogo_reasons.append(
             f"BIM 4D crítico: SPI = {spi:.2f} (< 0.85) indica atraso severo de cronograma (>15%)."
@@ -2399,7 +2416,6 @@ def evaluate_bim_health(
             f"LOD contractual ({lod_target}) inferior al recomendado (LOD 350/400) para control 5D preciso."
         )
 
-    # Puntaje compuesto 0-100
     spi_score = min(max(spi, 0.0), 1.0) * 35.0
     cpi_score = min(max(cpi, 0.0), 1.0) * 35.0
     clash_score = (min(max(clash_resolved_pct, 0.0), 100.0) / 100.0) * 15.0
@@ -2461,13 +2477,11 @@ def evaluate_verdict(
     nogo_reasons: List[str] = []
     caution_reasons: List[str] = []
 
-    # 1. Regla eliminatoria estricta del Checklist Técnico
     if failed_items:
         nogo_reasons.append(
             f"Checklist Técnico Eliminatorio fallido: {', '.join(failed_items)} (NO-GO automático)."
         )
 
-    # 2. Validación de datos de mercado
     if market.get("error"):
         nogo_reasons.append(f"Datos de comparables inválidos: {market['error']}")
     else:
@@ -2493,7 +2507,6 @@ def evaluate_verdict(
                 f"Sale-to-List Ratio bajo ({stl:.1f}%; descuentos relevantes en cierre < 96%)."
             )
 
-    # 3. Validación Financiera y Ciclo de Capital
     net_roi = fin["net_roi_pct"]
     residual = fin["residual_land_value"]
     asking = fin["asking_price"]
@@ -2525,7 +2538,6 @@ def evaluate_verdict(
             f"Ítems técnicos pendientes de verificación final: {', '.join(pending_items)}."
         )
 
-    # 4. Gobernanza BIM (ISO 19650 / 4D-5D)
     nogo_reasons.extend(bim["nogo_reasons"])  # type: ignore[arg-type]
     caution_reasons.extend(bim["caution_reasons"])  # type: ignore[arg-type]
 
@@ -2608,7 +2620,7 @@ def _parse_batch_lots_csv(file_path: Path, safe_name: str) -> List[Dict[str, obj
     now_stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
     records: List[Dict[str, object]] = []
     for idx, row in df.iterrows():
-        nombre = str(row.get(name_col) or "").strip()
+        nombre = clean_display_title(str(row.get(name_col) or ""))
         if not nombre:
             continue
         modelo = _txt(row, ["modelofinanciero", "modelo"], "Preventa / CP Loan (Asset-Light)")
@@ -2616,6 +2628,8 @@ def _parse_batch_lots_csv(file_path: Path, safe_name: str) -> List[Dict[str, obj
         pais = normalize_pais(pais_raw) if pais_raw else infer_pais_from_text(f"{nombre} {safe_name}")
         vert_raw = _txt(row, ["vertical"], "")
         vertical = normalize_vertical(vert_raw) if vert_raw else infer_vertical_from_text(f"{nombre} {modelo}", pais)
+        if normalize_pais(pais) != "Colombia" and normalize_vertical(vertical) == "Desarrollo POT":
+            vertical = "Build-to-Sell" if normalize_pais(pais) == "USA" else "Rehabilitacion / Cambio de Uso EU"
         asking = _num(row, ["askingprice", "preciolote", "precio"])
         site_work = _num(row, ["sitework"], 0.0)
         capital_req = _num(row, ["capitalrequerido", "equity", "inversioninicial"])
@@ -2718,12 +2732,19 @@ def ingest_uploaded_expedientes(
                     rec["vertical"] = normalize_vertical(vertical_override)
                 else:
                     rec["vertical"] = normalize_vertical(str(rec.get("vertical") or "Build-to-Sell"))
+                    if normalize_pais(str(rec.get("pais") or "")) != "Colombia" and rec["vertical"] == "Desarrollo POT":
+                        rec["vertical"] = (
+                            "Build-to-Sell"
+                            if normalize_pais(str(rec.get("pais") or "")) == "USA"
+                            else "Rehabilitacion / Cambio de Uso EU"
+                        )
                 if asking_override > 0 and len(records) == 1:
                     rec["asking_price"] = round(float(asking_override), 2)
                     if float(rec.get("capital_requerido") or 0.0) <= 0:
                         rec["capital_requerido"] = round(float(asking_override), 2)
                 if not str(rec.get("nombre_lote") or "").strip():
                     rec["nombre_lote"] = _clean_lot_name(saved_path)
+                rec["nombre_lote"] = clean_display_title(str(rec["nombre_lote"]))
                 note = str(rec.get("notas_agente") or "").strip()
                 if "navegador" not in note.lower():
                     rec["notas_agente"] = (f"Subido vía Modo Nube ({safe_name}). " + note).strip()
@@ -2781,7 +2802,6 @@ def _estimate_cfo_roe(row: pd.Series) -> float:
         base_mult = 3.0
 
     if asking > 0 and cap_req > 0:
-        # Menor capital propio relativo al asking mejora el apalancamiento efectivo sobre equity
         equity_adj = float(np.clip(asking / cap_req, 0.65, 1.35))
     else:
         equity_adj = 1.0
@@ -2792,9 +2812,9 @@ def _estimate_cfo_roe(row: pd.Series) -> float:
 def compute_cfo_ranking(df: pd.DataFrame) -> pd.DataFrame:
     """
     Calcula el Score CFO (0-100) con pesos:
-      - ROE: 40%
-      - ROI: 30%
-      - Velocidad / Tiempo: 30%
+    - ROE: 40%
+    - ROI: 30%
+    - Velocidad / Tiempo: 30%
     Priorizando estrictamente oportunidades con veredicto GO.
     """
     if df.empty:
@@ -2810,7 +2830,14 @@ def compute_cfo_ranking(df: pd.DataFrame) -> pd.DataFrame:
     out["cfo_dom_eff"] = dom_vals.where(dom_vals > 0, fallback_dom)
     out["cfo_dom_is_est"] = dom_vals <= 0
 
-    base_months = out["vertical"].map(lambda v: float(VERTICAL_CYCLE_MONTHS.get(normalize_vertical(str(v)), 8.0)))
+    def _effective_cycle_base(row_obj: pd.Series) -> float:
+        vert_norm = normalize_vertical(str(row_obj.get("vertical") or ""))
+        pais_norm = normalize_pais(str(row_obj.get("pais") or ""))
+        if vert_norm == "Desarrollo POT" and pais_norm != "Colombia":
+            vert_norm = "Build-to-Sell" if pais_norm == "USA" else "Rehabilitacion / Cambio de Uso EU"
+        return float(VERTICAL_CYCLE_MONTHS.get(vert_norm, 8.0))
+
+    base_months = out.apply(_effective_cycle_base, axis=1)
     default_cycle = (base_months + (out["cfo_dom_eff"] / 30.0)).round(2)
 
     def _extract_explicit_months(notas_val: object) -> Optional[float]:
@@ -2827,7 +2854,6 @@ def compute_cfo_ranking(df: pd.DataFrame) -> pd.DataFrame:
     explicit_cycle = out["notas_agente"].map(_extract_explicit_months) if "notas_agente" in out.columns else pd.Series([None] * len(out))
     out["cfo_cycle_months"] = explicit_cycle.combine_first(default_cycle).astype(float).round(2)
 
-    # Sub-scores normalizados 0-100 con anclas financieras estables
     roe_cap = max(120.0, float(out["cfo_roe"].max()))
     roi_cap = max(30.0, float(out["cfo_roi"].max()))
     out["cfo_roe_score"] = np.clip((out["cfo_roe"] / roe_cap) * 100.0, 0.0, 100.0)
@@ -2954,7 +2980,7 @@ def render_clean_sidebar(all_opps_df: pd.DataFrame) -> None:
                     saved_items = drive_fb.get("saved_lots") or []
                     if saved_items:
                         preview_lines = [
-                            f"• **{it['nombre']}** — {it['veredicto']} (Score {float(it['score_cfo']):.1f})"
+                            f"• **{clean_display_title(str(it['nombre']))}** — {it['veredicto']} (Score {float(it['score_cfo']):.1f})"
                             for it in saved_items[:5]
                         ]
                         if len(saved_items) > 5:
@@ -2978,16 +3004,16 @@ def render_clean_sidebar(all_opps_df: pd.DataFrame) -> None:
                 folder_err = drive_fb.get("folder_query_error")
                 sa_email = str(drive_fb.get("service_account_email") or "")
 
-                if used_fallback or total_in_folder == 0:
-                    if folder_err:
-                        st.caption(f"🔎 Consulta por carpeta falló; se usó búsqueda general `trashed = false`.")
+                if used_fallback or total_in_folder == 0 or visible_files:
                     with st.expander(
-                        f"👁️ Archivos visibles para el agente ({len(visible_files)})",
-                        expanded=(total_in_folder == 0),
+                        f"🛠️ Diagnóstico Drive ({len(visible_files)} archivo(s))",
+                        expanded=False,
                     ):
+                        if used_fallback and folder_err:
+                            st.caption("🔎 Consulta por carpeta falló; se usó búsqueda general `trashed = false`.")
                         if not visible_files:
                             st.caption(
-                                "La cuenta de servicio no ve ningún archivo en Google Drive. "
+                                "La cuenta de servicio no ve archivos en Google Drive. "
                                 f"Verifica haber compartido la carpeta con `{sa_email or 'la service account'}`."
                             )
                         else:
@@ -3026,9 +3052,10 @@ def render_best_investment_tab(all_opps_df: pd.DataFrame, cfo_df: pd.DataFrame) 
 
     top1 = cfo_df.iloc[0]
     top1_verd = str(top1["veredicto"])
-    top1_name = str(top1["nombre_lote"])
+    top1_name = clean_display_title(str(top1["nombre_lote"]))
     top1_pais = PAIS_DISPLAY.get(str(top1["pais"]), str(top1["pais"]))
-    top1_vert = VERTICAL_DISPLAY.get(str(top1["vertical"]), str(top1["vertical"]))
+    top1_vert = format_vertical_for_country(str(top1["vertical"]), str(top1["pais"]))
+    top1_maps_url = build_maps_url(top1_name)
     top1_score = float(top1["score_cfo"])
     top1_cap = float(top1["capital_requerido"])
     top1_asking = float(top1["asking_price"])
@@ -3038,14 +3065,13 @@ def render_best_investment_tab(all_opps_df: pd.DataFrame, cfo_df: pd.DataFrame) 
     top1_dom = float(top1["cfo_dom_eff"])
     top1_dom_est = bool(top1["cfo_dom_is_est"])
 
-    avg_score = float(cfo_df["score_cfo"].mean())
     avg_roe = float(cfo_df["cfo_roe"].mean())
     avg_roi = float(cfo_df["cfo_roi"].mean())
     avg_cycle = float(cfo_df["cfo_cycle_months"].mean())
 
     d_roe = top1_roe - avg_roe
     d_roi = top1_roi - avg_roi
-    d_cycle = avg_cycle - top1_cycle  # >0 => más rápido que el promedio
+    d_cycle = avg_cycle - top1_cycle
 
     winner_cls = {
         "GO": "tv-glass-winner-go",
@@ -3065,7 +3091,6 @@ def render_best_investment_tab(all_opps_df: pd.DataFrame, cfo_df: pd.DataFrame) 
             f"Conviene validar los detalles pendientes antes de cerrar la compra para pasarla a luz verde (GO)."
         )
 
-    # Tarjeta principal de la Oportunidad #1
     st.markdown(
         _clean_html(
             f"""
@@ -3075,6 +3100,7 @@ def render_best_investment_tab(all_opps_df: pd.DataFrame, cfo_df: pd.DataFrame) 
                     {_verdict_badge_html(top1_verd)}
                     <span class="tv-badge tv-badge-meta">🌍 {html.escape(top1_pais)}</span>
                     <span class="tv-badge tv-badge-meta">🏗️ {html.escape(top1_vert)}</span>
+                    <a class="tv-map-link" href="{html.escape(top1_maps_url)}" target="_blank" rel="noopener">📍 Street View / Mapa</a>
                 </div>
                 <div class="tv-winner-name">{html.escape(top1_name)}</div>
                 <p class="tv-winner-summary">{html.escape(human_takeaway)}</p>
@@ -3084,7 +3110,6 @@ def render_best_investment_tab(all_opps_df: pd.DataFrame, cfo_df: pd.DataFrame) 
         unsafe_allow_html=True,
     )
 
-    # 3 Métricas Grandes con Acentos Neón
     dom_note = f"~{top1_dom:.0f} días estimados de venta" if top1_dom_est else f"{top1_dom:.0f} días promedio de venta"
     cap_sub = (
         f"Precio del terreno: ${top1_asking:,.0f} USD • Modelo: {html.escape(str(top1.get('modelo_financiero') or 'Estándar'))}"
@@ -3145,7 +3170,6 @@ def render_best_investment_tab(all_opps_df: pd.DataFrame, cfo_df: pd.DataFrame) 
 
     st.markdown("<div style='height: 0.9rem;'></div>", unsafe_allow_html=True)
 
-    # Explicación clara del Asesor Financiero
     advisor_points: List[str] = []
     if top1_verd == "GO":
         advisor_points.append(
@@ -3199,10 +3223,10 @@ def render_best_investment_tab(all_opps_df: pd.DataFrame, cfo_df: pd.DataFrame) 
     with col_cmp:
         if len(cfo_df) >= 2:
             top2 = cfo_df.iloc[1]
-            top2_name = str(top2["nombre_lote"])
+            top2_name = clean_display_title(str(top2["nombre_lote"]))
             top2_verd = str(top2["veredicto"])
             top2_pais = PAIS_DISPLAY.get(str(top2["pais"]), str(top2["pais"]))
-            top2_vert = VERTICAL_DISPLAY.get(str(top2["vertical"]), str(top2["vertical"]))
+            top2_vert = format_vertical_for_country(str(top2["vertical"]), str(top2["pais"]))
             top2_score = float(top2["score_cfo"])
             top2_cap = float(top2["capital_requerido"])
             top2_roi = float(top2["cfo_roi"])
@@ -3452,9 +3476,9 @@ def render_expert_audit_section() -> None:
         b_col1, b_col2 = st.columns([3.4, 1.1])
         with b_col1:
             st.info(
-                f"🔬 **Auditando proyecto seleccionado:** `{active_audit_opp.get('nombre_lote')}` "
+                f"🔬 **Auditando proyecto seleccionado:** `{clean_display_title(str(active_audit_opp.get('nombre_lote')))}` "
                 f"({PAIS_DISPLAY.get(str(active_audit_opp.get('pais')), active_audit_opp.get('pais'))} • "
-                f"{VERTICAL_DISPLAY.get(str(active_audit_opp.get('vertical')), active_audit_opp.get('vertical'))})"
+                f"{format_vertical_for_country(str(active_audit_opp.get('vertical')), str(active_audit_opp.get('pais')))})"
             )
         with b_col2:
             if st.button("↩️ Usar archivo /data", width="stretch", key="reset_active_audit_btn"):
@@ -3531,7 +3555,7 @@ def render_expert_audit_section() -> None:
                 "Tipo de Proyecto",
                 options=VERTICALES_OPCIONES,
                 index=0,
-                format_func=lambda v: VERTICAL_DISPLAY.get(v, v),
+                format_func=lambda v: format_vertical_for_country(v, audit_pais),
                 key="audit_vertical_select",
             )
         asking_price = st.number_input(
@@ -3685,7 +3709,6 @@ def render_expert_audit_section() -> None:
             key="expert_fallback_active_input",
         )
 
-        # Gobernanza BIM compacta
         bim_c1, bim_c2 = st.columns(2)
         with bim_c1:
             lod_target = st.selectbox(
@@ -3708,7 +3731,6 @@ def render_expert_audit_section() -> None:
             "Clash Detection resuelto (%)", min_value=0, max_value=100, value=100, step=1, key="bim_clash_pct"
         )
 
-    # Bloque RentCast API en fila limpia
     st.markdown("---")
     st.markdown("#### 🌐 Actualizar Comparables en Vivo (RentCast API)")
     rc_usage = load_rentcast_usage()
@@ -3766,7 +3788,6 @@ def render_expert_audit_section() -> None:
         else:
             st.error(fb_msg)
 
-    # Procesamiento de UDO, Mercado, Finanzas y BIM
     udo_analysis = analyze_udo_for_checklist(udo_text)
     _editor_sig = re.sub(
         r"[^A-Za-z0-9_]",
@@ -4207,7 +4228,6 @@ def render_expert_audit_section() -> None:
                 key=comps_editor_key,
             )
 
-    # Render final del Semáforo Superior y 5 Tarjetas KPI de Auditoría
     verdict, css_class, reasons = evaluate_verdict(
         checklist_states=checklist_states,
         market=market,
@@ -4323,8 +4343,7 @@ def render_expert_audit_section() -> None:
                 unsafe_allow_html=True,
             )
 
-    # Barra de Acciones: Guardar en Pipeline + Supabase y Exportar Ficha Ejecutiva (.md / .html)
-    lot_label_clean = rc_address.strip() if rc_address.strip() else udo_source_name
+    lot_label_clean = clean_display_title(rc_address.strip() if rc_address.strip() else udo_source_name)
     slug_name = re.sub(r"[^A-Za-z0-9]+", "_", lot_label_clean).strip("_").lower()[:45] or "lote_terravision"
     today_tag = dt.date.today().isoformat()
 
@@ -4492,7 +4511,6 @@ def render_portfolio_and_radar_tab(all_opps_df: pd.DataFrame, cfo_df: pd.DataFra
     if "_audit_loaded_banner" in st.session_state:
         st.success(st.session_state.pop("_audit_loaded_banner"))
 
-    # Filtros simples arriba: País, Tipo de Proyecto, Veredicto
     f1, f2, f3 = st.columns([1.0, 1.45, 1.0], gap="medium")
     with f1:
         sel_paises = st.multiselect(
@@ -4515,7 +4533,6 @@ def render_portfolio_and_radar_tab(all_opps_df: pd.DataFrame, cfo_df: pd.DataFra
             "🚦 Veredicto",
             options=VEREDICTOS_VALIDOS,
             default=VEREDICTOS_VALIDOS,
-            key="portfolio_filter_veredicto",
         )
 
     if cfo_df.empty:
@@ -4543,9 +4560,12 @@ def render_portfolio_and_radar_tab(all_opps_df: pd.DataFrame, cfo_df: pd.DataFra
             {
                 "Veredicto": filtered_df["veredicto"].map(lambda v: badge_map.get(str(v), str(v))),
                 "Score CFO": pd.to_numeric(filtered_df["score_cfo"], errors="coerce"),
-                "Proyecto": filtered_df["nombre_lote"].astype(str),
+                "Proyecto": filtered_df["nombre_lote"].map(lambda n: clean_display_title(str(n))),
                 "País": filtered_df["pais"].map(lambda p: PAIS_DISPLAY.get(str(p), str(p))),
-                "Tipo": filtered_df["vertical"].map(lambda v: VERTICAL_DISPLAY.get(str(v), str(v))),
+                "Tipo": [
+                    format_vertical_for_country(str(r["vertical"]), str(r["pais"]))
+                    for _, r in filtered_df.iterrows()
+                ],
                 "Capital": pd.to_numeric(filtered_df["capital_requerido"], errors="coerce"),
                 "Rentabilidad": pd.to_numeric(filtered_df["rentabilidad_principal"], errors="coerce"),
             }
@@ -4566,12 +4586,12 @@ def render_portfolio_and_radar_tab(all_opps_df: pd.DataFrame, cfo_df: pd.DataFra
             hide_index=True,
         )
 
-        # Selector para ver la ficha detallada
         st.markdown("<div style='height: 0.65rem;'></div>", unsafe_allow_html=True)
         opp_records = filtered_df.to_dict("records")
         opp_labels = [
             f"{badge_map.get(str(r['veredicto']), r['veredicto'])}  |  Score {float(r['score_cfo']):.1f}  —  "
-            f"{r['nombre_lote']} ({PAIS_DISPLAY.get(str(r['pais']), r['pais'])} · {VERTICAL_DISPLAY.get(str(r['vertical']), r['vertical'])})"
+            f"{clean_display_title(str(r['nombre_lote']))} ({PAIS_DISPLAY.get(str(r['pais']), r['pais'])} · "
+            f"{format_vertical_for_country(str(r['vertical']), str(r['pais']))})"
             for r in opp_records
         ]
         sel_idx = st.selectbox(
@@ -4581,8 +4601,10 @@ def render_portfolio_and_radar_tab(all_opps_df: pd.DataFrame, cfo_df: pd.DataFra
             key="portfolio_selected_idx",
         )
         sel_opp = opp_records[sel_idx]
+        sel_name = clean_display_title(str(sel_opp["nombre_lote"]))
         sel_pais = PAIS_DISPLAY.get(str(sel_opp["pais"]), str(sel_opp["pais"]))
-        sel_tipo = VERTICAL_DISPLAY.get(str(sel_opp["vertical"]), str(sel_opp["vertical"]))
+        sel_tipo = format_vertical_for_country(str(sel_opp["vertical"]), str(sel_opp["pais"]))
+        sel_maps_url = build_maps_url(sel_name)
         sel_verd = str(sel_opp["veredicto"])
         sel_notes = str(sel_opp.get("notas_agente") or "").strip() or "Sin notas adicionales registradas."
         sel_source = str(sel_opp.get("ruta_expediente") or "Registro en la nube")
@@ -4596,8 +4618,9 @@ def render_portfolio_and_radar_tab(all_opps_df: pd.DataFrame, cfo_df: pd.DataFra
                         <span class="tv-badge tv-badge-score">Score CFO: {float(sel_opp['score_cfo']):.1f} / 100</span>
                         <span class="tv-badge tv-badge-meta">🌍 {html.escape(sel_pais)}</span>
                         <span class="tv-badge tv-badge-meta">🏗️ {html.escape(sel_tipo)}</span>
+                        <a class="tv-map-link" href="{html.escape(sel_maps_url)}" target="_blank" rel="noopener">📍 Street View / Mapa</a>
                     </div>
-                    <div class="tv-winner-name" style="font-size:1.45rem;">{html.escape(str(sel_opp['nombre_lote']))}</div>
+                    <div class="tv-winner-name" style="font-size:1.45rem;">{html.escape(sel_name)}</div>
                     <div style="font-size:0.88rem;color:#94A3B8;margin-bottom:0.4rem;">
                         Modelo: <strong style="color:#E2E8F0;">{html.escape(str(sel_opp.get('modelo_financiero') or 'Estándar'))}</strong>
                         &nbsp;·&nbsp; Ingreso: {html.escape(str(sel_opp.get('fecha_ingesta') or '—'))}
@@ -4650,7 +4673,6 @@ def render_portfolio_and_radar_tab(all_opps_df: pd.DataFrame, cfo_df: pd.DataFra
                 st.session_state["_pending_audit_load"] = sel_opp
                 st.rerun()
 
-    # Todos los parámetros técnicos avanzados y auditoría profunda ocultos por defecto en Expander
     st.markdown("<div style='height: 0.9rem;'></div>", unsafe_allow_html=True)
     expand_expert = bool(st.session_state.pop("_expand_expert_mode", False))
     with st.expander("⚙️ Modo Experto y Auditoría Profunda", expanded=expand_expert):
